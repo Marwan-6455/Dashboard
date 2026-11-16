@@ -751,7 +751,7 @@ export class AdminService {
     offset?: number;
     action?: string;
     search?: string;
-  }): { auditEvents: AdminAuditEntry[]; total: number } {
+  }): { auditEvents: AdminAuditEntry[]; events: AdminAuditEntry[]; total: number } {
     const db = getDb();
     const limit = Math.min(params.limit || 50, 100);
     const offset = params.offset || 0;
@@ -780,7 +780,7 @@ export class AdminService {
       LIMIT ? OFFSET ?
     `);
 
-    const auditEvents = listStmt.all(...queryParams, limit, offset) as AdminAuditEntry[];
+    const auditEvents = listStmt.all(...queryParams, limit, offset) as unknown as AdminAuditEntry[];
     return { auditEvents, events: auditEvents, total };
   }
 }

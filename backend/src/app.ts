@@ -28,7 +28,11 @@ import { adminRouter } from './routes/adminRoutes.js';
 
 import path from 'path';
 import fs from 'fs';
+import { fileURLToPath } from 'node:url';
 import { errorHandler } from './middleware/errorHandler.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export const app = express();
 

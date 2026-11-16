@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Cindermarch Studio Internal Development Hub - Terminal 6 Management",
   "private": true,
+  "engines": { "node": ">=22.5.0" },
   "workspaces": [
     "backend",
     "frontend",

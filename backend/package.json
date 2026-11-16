@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "description": "Backend API for Cindermarch Engine Hub",
   "private": true,
+  "engines": { "node": ">=22.5.0" },
+  "type": "module",
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",

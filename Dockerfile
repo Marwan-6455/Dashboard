@@ -4,7 +4,7 @@
 # ==============================================================================
 
 # --- STAGE 1: Frontend Builder ---
-FROM node:20-bookworm-slim AS frontend-builder
+FROM node:22-bookworm-slim AS frontend-builder
 WORKDIR /app/frontend
 
 COPY frontend/package*.json ./
@@ -14,7 +14,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # --- STAGE 2: Backend & Services Builder ---
-FROM node:20-bookworm-slim AS backend-builder
+FROM node:22-bookworm-slim AS backend-builder
 WORKDIR /app
 
 # Install build essentials for native better-sqlite3 compilation
@@ -33,7 +33,7 @@ RUN npm --prefix backend run build
 RUN npm --prefix services/discord-bot run build
 
 # --- STAGE 3: Production Runtime ---
-FROM node:20-bookworm-slim AS runtime
+FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 
 # Install curl for container health checks

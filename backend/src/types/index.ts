@@ -83,6 +83,7 @@ export interface NotificationItem {
     | 'task_completed'
     | 'comment_added'
     | 'overdue_warning'
+    | 'deadline_warning'
     | 'strike_warning'
     | 'strike_issued'
     | 'strike_reversed'
