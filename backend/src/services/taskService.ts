@@ -7,6 +7,7 @@ import { createNotification } from './notificationService.js';
 import { scheduleTaskReminders, cancelTaskReminders } from './reminderScheduler.js';
 import { enqueueDiscordEvent } from './discordOutboxService.js';
 import { TaskAuthService } from './taskAuthService.js';
+import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
 export function generateTaskId(
   projectIdOrDb?: string | any,
@@ -78,7 +79,8 @@ export function getTasks(
     params.push(filters.category);
   }
   if (filters.overdueOnly) {
-    conditions.push("(t.deadline IS NOT NULL AND t.deadline < date('now') AND t.status != 'Verified Complete')");
+    conditions.push("(t.deadline IS NOT NULL AND t.deadline < ? AND t.status != 'Verified Complete')");
+    params.push(getDeadlineWindows().nowIso);
   }
   if (filters.myTasksUserId) {
     conditions.push('(t.owner_id = ? OR t.reviewer_id = ?)');

@@ -309,6 +309,9 @@ export interface DashboardMetrics {
   readyToIntegrate: number;
   blocked: number;
   verifiedComplete: number;
+  dueToday: number;
+  dueThisWeek: number;
+  overdue: number;
   failedTests: number;
   passedTests: number;
 }

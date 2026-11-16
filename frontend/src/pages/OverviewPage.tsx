@@ -530,7 +530,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onOpenNe
         </button>
       </div>
 
-      {/* Six Metric Cards */}
+      {/* Metric Cards */}
       <div className="metrics-grid">
         <div
           className="metric-card accent-orange"
@@ -550,6 +550,26 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onOpenNe
           <div className="metric-label">In Progress</div>
           <div className="metric-value">{metrics.inProgress}</div>
           <div className="metric-sub">Active engineering focus</div>
+        </div>
+
+        <div
+          className="metric-card accent-red"
+          style={{ cursor: 'pointer' }}
+          onClick={() => onNavigate('tasks')}
+        >
+          <div className="metric-label">Due Today</div>
+          <div className="metric-value">{metrics.dueToday}</div>
+          <div className="metric-sub">{metrics.overdue} past deadline</div>
+        </div>
+
+        <div
+          className="metric-card accent-amber"
+          style={{ cursor: 'pointer' }}
+          onClick={() => onNavigate('tasks')}
+        >
+          <div className="metric-label">Due This Week</div>
+          <div className="metric-value">{metrics.dueThisWeek}</div>
+          <div className="metric-sub">Rest of week, Saturday to Friday</div>
         </div>
 
         <div

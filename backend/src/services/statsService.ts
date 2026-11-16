@@ -1,7 +1,13 @@
 import { getDb } from '../db/connection.js';
 import { getUVCSProvider } from './uvcsService.js';
+import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
-export async function getDashboardOverview(workspaceId: string = 'ws_cindermarch', db = getDb()): Promise<any> {
+export async function getDashboardOverview(
+  workspaceId: string = 'ws_cindermarch',
+  db = getDb(),
+  now: Date = new Date()
+): Promise<any> {
+  const { nowIso, startOfTomorrowIso, endOfWeekIso } = getDeadlineWindows(now);
   // 1. Task counts by status
   const statusCountsStmt = db.prepare(`
     SELECT status, COUNT(*) as count 
@@ -31,19 +37,31 @@ export async function getDashboardOverview(workspaceId: string = 'ws_cindermarch
     SELECT COUNT(*) as count FROM tasks 
     WHERE (workspace_id = ? OR workspace_id IS NULL)
       AND deadline IS NOT NULL 
-      AND deadline >= date('now') AND deadline < date('now', '+1 day')
+      AND deadline >= ? AND deadline < ?
       AND status != 'Verified Complete'
   `);
-  const dueToday = (dueTodayStmt.get(workspaceId) as { count: number })?.count || 0;
+  const dueToday = (dueTodayStmt.get(workspaceId, nowIso, startOfTomorrowIso) as { count: number })?.count || 0;
 
   const overdueStmt = db.prepare(`
     SELECT COUNT(*) as count FROM tasks 
     WHERE (workspace_id = ? OR workspace_id IS NULL)
       AND deadline IS NOT NULL 
-      AND deadline < datetime('now')
+      AND deadline < ?
       AND status != 'Verified Complete'
   `);
-  const overdueCount = (overdueStmt.get(workspaceId) as { count: number })?.count || 0;
+  const overdueCount = (overdueStmt.get(workspaceId, nowIso) as { count: number })?.count || 0;
+
+  // The studio week runs Saturday 00:00 to the following Saturday 00:00 in the
+  // studio time zone, so Friday 23:59:59 is the last included moment. Already
+  // overdue tasks are excluded here so they are not double counted.
+  const dueThisWeekStmt = db.prepare(`
+    SELECT COUNT(*) as count FROM tasks 
+    WHERE (workspace_id = ? OR workspace_id IS NULL)
+      AND deadline IS NOT NULL 
+      AND deadline >= ? AND deadline < ?
+      AND status != 'Verified Complete'
+  `);
+  const dueThisWeek = (dueThisWeekStmt.get(workspaceId, nowIso, endOfWeekIso) as { count: number })?.count || 0;
 
   // 2. Test Reports summary
   const testCountsStmt = db.prepare(`
@@ -65,7 +83,7 @@ export async function getDashboardOverview(workspaceId: string = 'ws_cindermarch
       tm.slug,
       COUNT(DISTINCT mem.user_id) as member_count,
       COUNT(DISTINCT CASE WHEN t.status != 'Verified Complete' THEN t.id END) as active_tasks_count,
-      COUNT(DISTINCT CASE WHEN t.deadline IS NOT NULL AND t.deadline < datetime('now') AND t.status != 'Verified Complete' THEN t.id END) as overdue_count
+      COUNT(DISTINCT CASE WHEN t.deadline IS NOT NULL AND t.deadline < ? AND t.status != 'Verified Complete' THEN t.id END) as overdue_count
     FROM teams tm
     LEFT JOIN team_members mem ON mem.team_id = tm.id
     LEFT JOIN tasks t ON t.team_id = tm.id AND (t.workspace_id = ? OR t.workspace_id IS NULL)
@@ -73,7 +91,7 @@ export async function getDashboardOverview(workspaceId: string = 'ws_cindermarch
     GROUP BY tm.id
     ORDER BY tm.name ASC
   `);
-  const teamWorkloads = teamWorkloadStmt.all(workspaceId, workspaceId);
+  const teamWorkloads = teamWorkloadStmt.all(nowIso, workspaceId, workspaceId);
 
   // 4. Developer Workload
   const workloadStmt = db.prepare(`
@@ -194,6 +212,7 @@ export async function getDashboardOverview(workspaceId: string = 'ws_cindermarch
       blocked: statusMap['Blocked'] || 0,
       verifiedComplete: statusMap['Verified Complete'] || 0,
       dueToday,
+      dueThisWeek,
       overdue: overdueCount,
       failedTests: (testMap['Failed'] || 0) + (testMap['Error'] || 0),
       passedTests: testMap['Passed'] || 0
