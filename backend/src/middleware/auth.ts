@@ -11,15 +11,28 @@ export interface AuthenticatedRequest extends Request {
 }
 
 // In-memory or database-backed active sessions
-// Map session token -> { userId, expiresAt }
-const activeSessions = new Map<string, { userId: string; expiresAt: number }>();
+// Map session token -> { userId, expiresAt, csrfToken }
+const activeSessions = new Map<string, { userId: string; expiresAt: number; csrfToken: string | null }>();
+
+const CSRF_ERROR = 'Invalid or missing CSRF token.';
+
+// Constant-time comparison. Both values must have the same length before
+// timingSafeEqual is called, otherwise it throws.
+function csrfTokensMatch(supplied: string, expected: string): boolean {
+  const suppliedBuffer = Buffer.from(supplied, 'utf8');
+  const expectedBuffer = Buffer.from(expected, 'utf8');
+  if (suppliedBuffer.length !== expectedBuffer.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+}
 
 export function createSession(userId: string): { sessionToken: string; csrfToken: string } {
   const sessionToken = crypto.randomBytes(32).toString('hex');
   const csrfToken = crypto.randomBytes(32).toString('hex');
   const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 days
 
-  activeSessions.set(sessionToken, { userId, expiresAt });
+  activeSessions.set(sessionToken, { userId, expiresAt, csrfToken });
   try {
     const db = getDb();
     db.prepare(`
@@ -56,20 +69,27 @@ export function invalidateUserSessions(userId: string): void {
 export function authMiddleware(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers['authorization'];
   const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-  const sessionToken = req.cookies?.cm_session || req.headers['x-session-token'] || bearerToken;
+  const cookieToken = req.cookies?.cm_session;
+  const headerToken = req.headers['x-session-token'];
+  const sessionToken = cookieToken || headerToken || bearerToken;
 
   if (!sessionToken || typeof sessionToken !== 'string') {
     res.status(401).json({ error: 'Authentication required. Please log in.' });
     return;
   }
 
+  // Cookie sessions are sent automatically by the browser and therefore need
+  // CSRF protection. Explicit header auth (x-session-token / Bearer) does not.
+  const sessionSource: 'cookie' | 'header' =
+    typeof cookieToken === 'string' && cookieToken.length > 0 ? 'cookie' : 'header';
+
   let session = activeSessions.get(sessionToken);
   if (!session) {
     try {
       const db = getDb();
-      const row = db.prepare('SELECT user_id, expires_at FROM user_sessions WHERE token = ?').get(sessionToken) as { user_id: string; expires_at: number } | undefined;
+      const row = db.prepare('SELECT user_id, expires_at, csrf_token FROM user_sessions WHERE token = ?').get(sessionToken) as { user_id: string; expires_at: number; csrf_token: string | null } | undefined;
       if (row) {
-        session = { userId: row.user_id, expiresAt: Number(row.expires_at) };
+        session = { userId: row.user_id, expiresAt: Number(row.expires_at), csrfToken: row.csrf_token ?? null };
         activeSessions.set(sessionToken, session);
       }
     } catch {}
@@ -102,21 +122,18 @@ export function authMiddleware(req: AuthenticatedRequest, res: Response, next: N
 
   req.user = user;
 
-  // CSRF verification for state-changing requests
+  // CSRF verification for state-changing requests. Only cookie-authenticated
+  // sessions are checked; explicit header auth is not sent automatically by
+  // browsers and therefore cannot be forged cross-site.
   const method = req.method.toUpperCase();
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-    // Exclude automated test webhook with API token or multipart uploads if csrf is in header
-    const apiKey = req.headers['x-api-key'];
-    if (!apiKey) {
-      const csrfHeader = req.headers['x-csrf-token'];
-      const csrfCookie = req.cookies?.cm_csrf;
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && sessionSource === 'cookie') {
+    const csrfHeader = req.headers['x-csrf-token'];
+    const suppliedToken = typeof csrfHeader === 'string' ? csrfHeader : null;
+    const storedToken = session.csrfToken;
 
-      // Allow if valid csrf token provided in header or cookie match or token-based auth
-      if (!csrfHeader && !csrfCookie && !req.headers['x-session-token'] && !bearerToken) {
-        // If neither is present and it's a browser session, verify csrf
-        res.status(403).json({ error: 'Invalid or missing CSRF token.' });
-        return;
-      }
+    if (!suppliedToken || !storedToken || !csrfTokensMatch(suppliedToken, storedToken)) {
+      res.status(403).json({ error: CSRF_ERROR });
+      return;
     }
   }
 
