@@ -31,3 +31,30 @@ npm-debug.log*
 test_screenshots/
 .tempmediaStorage/
 .system_generated/
+.archify
+
+# Explicit ignores: dependencies and build output at every level
+node_modules/
+**/node_modules/
+backend/dist/
+frontend/dist/
+services/discord-bot/dist/
+
+# Runtime uploads and local artifacts
+backend/uploads/
+uploads/
+
+# Local runtime databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite*
+
+# Environment files (examples stay tracked)
+.env
+.env.local
+!.env.example
+!**/.env.example
+
+# OS metadata
+.DS_Store
