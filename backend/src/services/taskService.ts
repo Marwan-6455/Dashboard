@@ -111,8 +111,17 @@ export function getTasks(
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const sortBy = filters.sortBy || 'updated_at';
-  const sortOrder = filters.sortOrder || 'DESC';
+
+  const ALLOWED_SORT_COLUMNS = new Set(['priority', 'deadline', 'updated_at', 'created_at']);
+  const ALLOWED_SORT_ORDERS = new Set(['ASC', 'DESC']);
+
+  const requestedSortBy = (filters.sortBy || 'updated_at') as string;
+  const requestedSortOrder = (filters.sortOrder || 'DESC') as string;
+
+  const sortBy = ALLOWED_SORT_COLUMNS.has(requestedSortBy) ? requestedSortBy : 'updated_at';
+  const sortOrder = ALLOWED_SORT_ORDERS.has(requestedSortOrder.toUpperCase())
+    ? requestedSortOrder.toUpperCase()
+    : 'DESC';
 
   const stmt = db.prepare(`
     SELECT 

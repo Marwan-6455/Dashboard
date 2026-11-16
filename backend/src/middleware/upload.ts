@@ -53,8 +53,31 @@ export const uploadMiddleware = multer({
       return cb(null, false);
     }
 
-    if (!ALLOWED_MIME_TYPES.has(file.mimetype) && !ext.match(/\.(log|txt|json|png|jpg|jpeg|webp|mp4|webm|pdf)$/i)) {
-      req.fileValidationError = `Unsupported file type: ${file.mimetype}. Allowed types include images, videos, logs, and documents.`;
+    const EXTENSION_TO_MIME: Record<string, string[]> = {
+      '.png': ['image/png'],
+      '.jpg': ['image/jpeg', 'image/jpg'],
+      '.jpeg': ['image/jpeg', 'image/jpg'],
+      '.webp': ['image/webp'],
+      '.gif': ['image/gif'],
+      '.mp4': ['video/mp4'],
+      '.webm': ['video/webm'],
+      '.pdf': ['application/pdf'],
+      '.zip': ['application/zip', 'application/x-zip-compressed'],
+      '.csv': ['text/csv', 'text/plain'],
+      '.log': ['text/plain'],
+      '.txt': ['text/plain'],
+      '.json': ['application/json', 'text/plain']
+    };
+
+    const allowedMimesForExt = EXTENSION_TO_MIME[ext];
+
+    if (!allowedMimesForExt) {
+      req.fileValidationError = `Unsupported file extension: ${ext}. Allowed types include images, videos, logs, and documents.`;
+      return cb(null, false);
+    }
+
+    if (!allowedMimesForExt.includes(file.mimetype)) {
+      req.fileValidationError = `File extension ${ext} does not match declared content type ${file.mimetype}.`;
       return cb(null, false);
     }
 
