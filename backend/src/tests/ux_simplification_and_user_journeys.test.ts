@@ -507,18 +507,4 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     const refreshed = getTaskById(task.id, db);
     expect(refreshed.status).toBe('Ready to Integrate');
   });
-
-  // 12. Discord integration status and operational delivery results
-  it('Journey 12: Discord integration outbox tracks message delivery results', () => {
-    const now = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO discord_event_outbox (id, event_type, workspace_id, payload_json, status, retry_count, created_at)
-      VALUES ('msg_001', 'task_created', 'ws_cindermarch', '{"taskId":"T6-ENG-001","title":"Train Engine Calibration"}', 'delivered', 0, ?)
-    `).run(now);
-
-    const event = db.prepare('SELECT * FROM discord_event_outbox WHERE id = ?').get('msg_001') as any;
-    expect(event).toBeDefined();
-    expect(event.event_type).toBe('task_created');
-    expect(event.status).toBe('delivered');
-  });
 });

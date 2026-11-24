@@ -353,7 +353,6 @@ export interface StrikePolicy {
   grace_period_hours: number;
   timezone: string;
   manager_escalation_enabled: boolean;
-  discord_dm_enabled: boolean;
   allow_member_disputes: boolean;
   reinstatement_requires_admin: boolean;
   warning_templates?: {
@@ -375,8 +374,7 @@ export interface WorkspaceEntryWarning {
   isSuspended: boolean;
   showWarning: boolean;
   strikes: Strike[];
-  discordDmStatus: 'delivered' | 'failed' | 'skipped' | 'not_linked';
-  discordError?: string | null;
+  notificationStatus: 'delivered' | 'skipped';
   message: string;
 }
 
@@ -390,8 +388,6 @@ export interface StrikeOverviewMember {
   is_suspended: number;
   suspended_at?: string | null;
   suspension_reason?: string | null;
-  discord_username?: string | null;
-  discord_user_id?: string | null;
   active_strikes: number;
   disputed_strikes: number;
   total_strikes: number;

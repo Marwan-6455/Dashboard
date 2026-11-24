@@ -96,7 +96,6 @@ CREATE TABLE IF NOT EXISTS teams (
   description TEXT NOT NULL,
   manager_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
-  discord_channel_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(workspace_id, slug)
@@ -329,51 +328,6 @@ CREATE TABLE IF NOT EXISTS _migrations (
   applied_at TEXT NOT NULL
 );
 
--- Discord Account Links
-CREATE TABLE IF NOT EXISTS discord_account_links (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  discord_user_id TEXT NOT NULL UNIQUE,
-  discord_username TEXT NOT NULL,
-  verified_at TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_dal_user ON discord_account_links(user_id);
-CREATE INDEX IF NOT EXISTS idx_dal_discord ON discord_account_links(discord_user_id);
-
--- Discord Link Requests (Short-lived 6-char verification codes)
-CREATE TABLE IF NOT EXISTS discord_link_requests (
-  id TEXT PRIMARY KEY,
-  discord_user_id TEXT NOT NULL UNIQUE,
-  discord_username TEXT NOT NULL,
-  link_code TEXT NOT NULL,
-  link_code_hash TEXT NOT NULL,
-  expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_dlr_code ON discord_link_requests(link_code);
-
--- Discord Guild & Channel Configurations per Workspace
-CREATE TABLE IF NOT EXISTS discord_guild_configs (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL UNIQUE REFERENCES workspaces(id) ON DELETE CASCADE,
-  guild_id TEXT NOT NULL,
-  guild_name TEXT,
-  announcements_channel_id TEXT,
-  engine_channel_id TEXT,
-  qa_channel_id TEXT,
-  design_channel_id TEXT,
-  audio_channel_id TEXT,
-  escalation_channel_id TEXT,
-  reminder_policy_json TEXT,
-  is_active INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
 -- Scheduled Reminders (Durable persistent job queue)
 CREATE TABLE IF NOT EXISTS scheduled_reminders (
   id TEXT PRIMARY KEY,
@@ -382,8 +336,6 @@ CREATE TABLE IF NOT EXISTS scheduled_reminders (
   reminder_type TEXT NOT NULL CHECK(reminder_type IN ('deadline_24h', 'deadline_2h', 'deadline_due', 'overdue_daily', 'task_assigned', 'review_pending', 'escalation')),
   scheduled_for TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'cancelled', 'failed')) DEFAULT 'pending',
-  recipient_discord_id TEXT,
-  target_channel_id TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
   created_at TEXT NOT NULL,
@@ -392,23 +344,6 @@ CREATE TABLE IF NOT EXISTS scheduled_reminders (
 
 CREATE INDEX IF NOT EXISTS idx_rem_due ON scheduled_reminders(status, scheduled_for);
 CREATE INDEX IF NOT EXISTS idx_rem_task ON scheduled_reminders(task_id);
-
--- Discord Event Outbox (Reliable asynchronous delivery queue)
-CREATE TABLE IF NOT EXISTS discord_event_outbox (
-  id TEXT PRIMARY KEY,
-  event_type TEXT NOT NULL,
-  workspace_id TEXT,
-  task_id TEXT,
-  payload_json TEXT NOT NULL,
-  target_channel_type TEXT NOT NULL DEFAULT 'announcements',
-  status TEXT NOT NULL CHECK(status IN ('pending', 'delivered', 'failed', 'skipped')) DEFAULT 'pending',
-  retry_count INTEGER NOT NULL DEFAULT 0,
-  last_error TEXT,
-  created_at TEXT NOT NULL,
-  processed_at TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_outbox_pending ON discord_event_outbox(status, created_at);
 
 -- User Sessions table (Persistent auth sessions)
 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -460,9 +395,7 @@ CREATE TABLE IF NOT EXISTS workspace_entry_events (
   session_id TEXT NOT NULL,
   active_strike_count INTEGER NOT NULL,
   warning_level TEXT NOT NULL,
-  discord_dm_status TEXT NOT NULL CHECK(discord_dm_status IN ('delivered', 'failed', 'skipped', 'not_linked')),
-  discord_error TEXT,
-  discord_message_id TEXT,
+  notification_status TEXT NOT NULL DEFAULT 'delivered' CHECK(notification_status IN ('delivered', 'skipped')),
   entered_at TEXT NOT NULL,
   UNIQUE(workspace_id, user_id, session_id)
 );

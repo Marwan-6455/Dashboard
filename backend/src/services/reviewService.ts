@@ -3,7 +3,6 @@ import { getDb } from '../db/connection.js';
 import { Review, ReviewChecklistItem, ReviewDecision } from '../types/index.js';
 import { recordActivity } from './activityService.js';
 import { createNotification } from './notificationService.js';
-import { enqueueDiscordEvent } from './discordOutboxService.js';
 
 export const DEFAULT_REVIEW_CHECKLIST: ReviewChecklistItem[] = [
   { id: 'chk_scope', label: 'Correct task and scope alignment', passed: false },
@@ -78,20 +77,6 @@ export function createReviewRequest(
     'Review Requested',
     `You were assigned as reviewer for task ${data.taskId}`,
     data.taskId,
-    db
-  );
-
-  enqueueDiscordEvent(
-    'review_requested',
-    {
-      taskId: data.taskId,
-      reviewId,
-      developerId: data.developerId,
-      reviewerId: data.reviewerId
-    },
-    'engine',
-    data.taskId,
-    'ws_cindermarch',
     db
   );
 
@@ -212,24 +197,6 @@ export function submitReviewDecision(
     `Review ${data.decision}`,
     `Review for ${review.task_id} has been marked: ${data.decision}`,
     review.task_id,
-    db
-  );
-
-  enqueueDiscordEvent(
-    'review_decision',
-    {
-      taskId: review.task_id,
-      reviewId,
-      decision: data.decision,
-      reviewerId,
-      developerId: review.developer_id,
-      newStatus,
-      findings: data.findings || null,
-      requiredFixes: data.requiredFixes || null
-    },
-    'engine',
-    review.task_id,
-    'ws_cindermarch',
     db
   );
 

@@ -43,7 +43,6 @@ export function scheduleTaskReminders(
   taskId: string,
   deadlineStr: string | null,
   workspaceId: string | null = 'ws_cindermarch',
-  recipientDiscordId: string | null = null,
   db = getDb()
 ): ScheduledReminder[] {
   // 1. Cancel existing pending deadline reminders for this task to avoid duplicates/obsolete jobs
@@ -86,8 +85,8 @@ export function scheduleTaskReminders(
   const insertStmt = db.prepare(`
     INSERT INTO scheduled_reminders (
       id, workspace_id, task_id, reminder_type, scheduled_for,
-      status, recipient_discord_id, target_channel_id, attempts, last_error, created_at, sent_at
-    ) VALUES (?, ?, ?, ?, ?, 'pending', ?, null, 0, null, ?, null)
+      status, attempts, last_error, created_at, sent_at
+    ) VALUES (?, ?, ?, ?, ?, 'pending', 0, null, ?, null)
   `);
 
   for (const config of reminderConfigs) {
@@ -102,7 +101,6 @@ export function scheduleTaskReminders(
         taskId,
         config.type,
         scheduledFor,
-        recipientDiscordId,
         createdNow
       );
 
@@ -113,7 +111,6 @@ export function scheduleTaskReminders(
         reminder_type: config.type,
         scheduled_for: scheduledFor,
         status: 'pending',
-        recipient_discord_id: recipientDiscordId,
         attempts: 0,
         created_at: createdNow
       });
@@ -149,12 +146,10 @@ export function getDueReminders(nowIso = new Date().toISOString(), db = getDb())
       t.deadline as task_deadline,
       t.owner_id as task_owner_id,
       t.project_id as task_project_id,
-      u.display_name as owner_name,
-      dal.discord_user_id as owner_discord_id
+      u.display_name as owner_name
     FROM scheduled_reminders r
     JOIN tasks t ON r.task_id = t.id
     LEFT JOIN users u ON t.owner_id = u.id
-    LEFT JOIN discord_account_links dal ON t.owner_id = dal.user_id
     WHERE r.status = 'pending' AND r.scheduled_for <= ?
     ORDER BY r.scheduled_for ASC
     LIMIT 50

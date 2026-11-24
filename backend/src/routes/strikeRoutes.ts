@@ -219,15 +219,12 @@ strikeRouter.get('/overview', requireRole(['admin']), (req: AuthenticatedRequest
       wm.is_suspended,
       wm.suspended_at,
       wm.suspension_reason,
-      dal.discord_username,
-      dal.discord_user_id,
       (SELECT COUNT(*) FROM strikes s WHERE s.workspace_id = ? AND s.user_id = u.id AND s.status = 'active') as active_strikes,
       (SELECT COUNT(*) FROM strikes s WHERE s.workspace_id = ? AND s.user_id = u.id AND s.status = 'disputed') as disputed_strikes,
       (SELECT COUNT(*) FROM strikes s WHERE s.workspace_id = ? AND s.user_id = u.id) as total_strikes,
       (SELECT COUNT(*) FROM tasks t WHERE t.owner_id = u.id AND t.status != 'Verified Complete') as open_tasks
     FROM users u
     JOIN workspace_members wm ON u.id = wm.user_id AND wm.workspace_id = ?
-    LEFT JOIN discord_account_links dal ON u.id = dal.user_id
     WHERE 1=1
   `;
 
@@ -308,7 +305,7 @@ strikeRouter.get('/history', requireRole(['admin']), (req: AuthenticatedRequest,
 
 /**
  * GET /api/strikes/entry-logs
- * Admin view: Workspace-entry notification logs and Discord delivery results
+ * Admin view: Workspace-entry notification logs
  */
 strikeRouter.get('/entry-logs', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
   const db = getDb();
@@ -318,11 +315,9 @@ strikeRouter.get('/entry-logs', requireRole(['admin']), (req: AuthenticatedReque
     SELECT 
       wee.*,
       u.display_name as member_name,
-      u.username as member_username,
-      dal.discord_username
+      u.username as member_username
     FROM workspace_entry_events wee
     JOIN users u ON wee.user_id = u.id
-    LEFT JOIN discord_account_links dal ON wee.user_id = dal.user_id
     WHERE wee.workspace_id = ?
     ORDER BY wee.entered_at DESC
     LIMIT 50

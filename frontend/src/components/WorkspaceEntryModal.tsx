@@ -125,22 +125,6 @@ export const WorkspaceEntryModal: React.FC<WorkspaceEntryModalProps> = ({
               >
                 {getHeaderTitle()}
               </span>
-
-              {warning.discordDmStatus === 'delivered' && (
-                <span
-                  style={{
-                    fontSize: '11px',
-                    color: '#10b981',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontFamily: 'var(--font-mono)'
-                  }}
-                  title="Private Discord notice delivered"
-                >
-                  💬 Discord DM Dispatched
-                </span>
-              )}
             </div>
 
             <h2

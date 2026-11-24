@@ -488,21 +488,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onOpenNe
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
-            <span style={{ color: 'var(--text-secondary)' }}>Discord Operations Bot:</span>
-            <span
-              className={`badge ${
-                integrations.discord?.status === 'configured' || integrations.discord?.status === 'operational'
-                  ? 'badge-verified-complete'
-                  : 'badge-backlog'
-              }`}
-            >
-              {integrations.discord?.status === 'configured' || integrations.discord?.status === 'operational'
-                ? 'CONFIGURED (TOKEN READY)'
-                : 'NOT CONFIGURED'}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
             <span style={{ color: 'var(--text-secondary)' }}>Strike Policy:</span>
             <span
               className={`badge ${

@@ -110,53 +110,11 @@ export function runMigrations(db: DatabaseSync): void {
     }
   }
 
-  // Migration 003: Discord Bot Operations, Account Links, Guild Configs, Reminders, and Outbox
+  // Migration 003: Scheduled Reminders
   const m3 = stmt.get('003_discord_bot_operations');
   if (!m3) {
     try {
       db.exec(`
-        CREATE TABLE IF NOT EXISTS discord_account_links (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          discord_user_id TEXT NOT NULL UNIQUE,
-          discord_username TEXT NOT NULL,
-          verified_at TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_dal_user ON discord_account_links(user_id);
-        CREATE INDEX IF NOT EXISTS idx_dal_discord ON discord_account_links(discord_user_id);
-
-        CREATE TABLE IF NOT EXISTS discord_link_requests (
-          id TEXT PRIMARY KEY,
-          discord_user_id TEXT NOT NULL UNIQUE,
-          discord_username TEXT NOT NULL,
-          link_code TEXT NOT NULL,
-          link_code_hash TEXT NOT NULL,
-          expires_at TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_dlr_code ON discord_link_requests(link_code);
-
-        CREATE TABLE IF NOT EXISTS discord_guild_configs (
-          id TEXT PRIMARY KEY,
-          workspace_id TEXT NOT NULL UNIQUE REFERENCES workspaces(id) ON DELETE CASCADE,
-          guild_id TEXT NOT NULL,
-          guild_name TEXT,
-          announcements_channel_id TEXT,
-          engine_channel_id TEXT,
-          qa_channel_id TEXT,
-          design_channel_id TEXT,
-          audio_channel_id TEXT,
-          escalation_channel_id TEXT,
-          reminder_policy_json TEXT,
-          is_active INTEGER NOT NULL DEFAULT 1,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-
         CREATE TABLE IF NOT EXISTS scheduled_reminders (
           id TEXT PRIMARY KEY,
           workspace_id TEXT,
@@ -164,8 +122,6 @@ export function runMigrations(db: DatabaseSync): void {
           reminder_type TEXT NOT NULL CHECK(reminder_type IN ('deadline_24h', 'deadline_2h', 'deadline_due', 'overdue_daily', 'task_assigned', 'review_pending', 'escalation')),
           scheduled_for TEXT NOT NULL,
           status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'cancelled', 'failed')) DEFAULT 'pending',
-          recipient_discord_id TEXT,
-          target_channel_id TEXT,
           attempts INTEGER NOT NULL DEFAULT 0,
           last_error TEXT,
           created_at TEXT NOT NULL,
@@ -174,54 +130,7 @@ export function runMigrations(db: DatabaseSync): void {
 
         CREATE INDEX IF NOT EXISTS idx_rem_due ON scheduled_reminders(status, scheduled_for);
         CREATE INDEX IF NOT EXISTS idx_rem_task ON scheduled_reminders(task_id);
-
-        CREATE TABLE IF NOT EXISTS discord_event_outbox (
-          id TEXT PRIMARY KEY,
-          event_type TEXT NOT NULL,
-          workspace_id TEXT,
-          task_id TEXT,
-          payload_json TEXT NOT NULL,
-          target_channel_type TEXT NOT NULL DEFAULT 'announcements',
-          status TEXT NOT NULL CHECK(status IN ('pending', 'delivered', 'failed', 'skipped')) DEFAULT 'pending',
-          retry_count INTEGER NOT NULL DEFAULT 0,
-          last_error TEXT,
-          created_at TEXT NOT NULL,
-          processed_at TEXT
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_outbox_pending ON discord_event_outbox(status, created_at);
       `);
-
-      // Seed default guild config if workspace exists
-      const wsCheck = db.prepare("SELECT id FROM workspaces WHERE id = 'ws_cindermarch'").get();
-      if (wsCheck) {
-        db.prepare(`
-          INSERT OR IGNORE INTO discord_guild_configs (
-            id, workspace_id, guild_id, guild_name,
-            announcements_channel_id, engine_channel_id, qa_channel_id,
-            escalation_channel_id, reminder_policy_json, is_active, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-        `).run(
-          'dgc_ws_cindermarch',
-          'ws_cindermarch',
-          'guild_cindermarch_default',
-          'Cindermarch Studio Operations',
-          'chan_announcements',
-          'chan_engine_dev',
-          'chan_qa_builds',
-          'chan_escalations',
-          JSON.stringify({
-            timezone: 'Africa/Cairo',
-            deadline24h: true,
-            deadline2h: true,
-            deadlineDue: true,
-            overdueDaily: true,
-            escalationEnabled: true
-          }),
-          new Date().toISOString(),
-          new Date().toISOString()
-        );
-      }
 
       db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
         '003_discord_bot_operations',
@@ -1289,6 +1198,94 @@ export function runMigrations(db: DatabaseSync): void {
       console.log('Migration 012 (restrict_developer_task_management_triggers) applied successfully.');
     } catch (err) {
       console.error('Error applying migration 012:', err);
+      throw err;
+    }
+  }
+
+  // Migration 013: Remove Discord Integration and Tables
+  const m13 = stmt.get('013_remove_discord_remove_tables');
+  if (!m13) {
+    try {
+      console.log('[Migration 013] Dropping Discord tables and cleaning up columns...');
+      db.exec('PRAGMA foreign_keys = OFF;');
+
+      db.exec(`
+        DROP TABLE IF EXISTS discord_event_outbox;
+        DROP TABLE IF EXISTS discord_link_requests;
+        DROP TABLE IF EXISTS discord_account_links;
+        DROP TABLE IF EXISTS discord_guild_configs;
+      `);
+
+      // Recreate scheduled_reminders without discord columns if it exists
+      const srInfo = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='scheduled_reminders'").get();
+      if (srInfo) {
+        db.exec(`
+          CREATE TABLE scheduled_reminders_clean (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT,
+            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            reminder_type TEXT NOT NULL CHECK(reminder_type IN ('deadline_24h', 'deadline_2h', 'deadline_due', 'overdue_daily', 'task_assigned', 'review_pending', 'escalation')),
+            scheduled_for TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'cancelled', 'failed')) DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            sent_at TEXT
+          );
+
+          INSERT INTO scheduled_reminders_clean (id, workspace_id, task_id, reminder_type, scheduled_for, status, attempts, last_error, created_at, sent_at)
+          SELECT id, workspace_id, task_id, reminder_type, scheduled_for, status, attempts, last_error, created_at, sent_at
+          FROM scheduled_reminders;
+
+          DROP TABLE scheduled_reminders;
+          ALTER TABLE scheduled_reminders_clean RENAME TO scheduled_reminders;
+
+          CREATE INDEX IF NOT EXISTS idx_rem_due ON scheduled_reminders(status, scheduled_for);
+          CREATE INDEX IF NOT EXISTS idx_rem_task ON scheduled_reminders(task_id);
+        `);
+      }
+
+      // Recreate workspace_entry_events with notification_status if table exists
+      const weeInfo = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_entry_events'").get();
+      if (weeInfo) {
+        const weeCols = (db.prepare('PRAGMA table_info(workspace_entry_events)').all() as any[]).map(c => c.name);
+        const hasNotifStatus = weeCols.includes('notification_status');
+        const notifColExpr = hasNotifStatus ? 'notification_status' : "CASE WHEN discord_dm_status = 'delivered' THEN 'delivered' ELSE 'skipped' END AS notification_status";
+
+        db.exec(`
+          CREATE TABLE workspace_entry_events_clean (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL,
+            active_strike_count INTEGER NOT NULL,
+            warning_level TEXT NOT NULL,
+            notification_status TEXT NOT NULL DEFAULT 'delivered' CHECK(notification_status IN ('delivered', 'skipped')),
+            entered_at TEXT NOT NULL,
+            UNIQUE(workspace_id, user_id, session_id)
+          );
+
+          INSERT INTO workspace_entry_events_clean (id, workspace_id, user_id, session_id, active_strike_count, warning_level, notification_status, entered_at)
+          SELECT id, workspace_id, user_id, session_id, active_strike_count, warning_level, ${notifColExpr}, entered_at
+          FROM workspace_entry_events;
+
+          DROP TABLE workspace_entry_events;
+          ALTER TABLE workspace_entry_events_clean RENAME TO workspace_entry_events;
+
+          CREATE INDEX IF NOT EXISTS idx_wee_ws_user ON workspace_entry_events(workspace_id, user_id);
+          CREATE INDEX IF NOT EXISTS idx_wee_session ON workspace_entry_events(session_id);
+        `);
+      }
+
+      db.exec('PRAGMA foreign_keys = ON;');
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '013_remove_discord_remove_tables',
+        new Date().toISOString()
+      );
+      console.log('Migration 013 (remove_discord_remove_tables) applied successfully.');
+    } catch (err) {
+      console.error('Error applying migration 013:', err);
       throw err;
     }
   }

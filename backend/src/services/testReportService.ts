@@ -2,7 +2,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
 import { BuildResult, ReportSource, ReportVerificationState, TestReport, TestResult } from '../types/index.js';
 import { recordActivity } from './activityService.js';
-import { enqueueDiscordEvent } from './discordOutboxService.js';
 
 export function createTestReport(
   data: {
@@ -84,26 +83,6 @@ export function createTestReport(
       failedCount,
       verificationState
     },
-    db
-  );
-
-  enqueueDiscordEvent(
-    'test_report_ingested',
-    {
-      reportId: id,
-      taskId: data.taskId || null,
-      suite: data.testSuite,
-      result: data.result,
-      passedCount,
-      failedCount,
-      skippedCount,
-      buildResult,
-      revision: data.revision,
-      runnerIdentity: data.runnerIdentity
-    },
-    'qa',
-    data.taskId || null,
-    'ws_cindermarch',
     db
   );
 

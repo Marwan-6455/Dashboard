@@ -23,7 +23,6 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
       t.description,
       t.manager_id,
       t.project_id,
-      t.discord_channel_id,
       t.created_at,
       t.updated_at,
       u.display_name as manager_name,
@@ -97,7 +96,6 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
       description: team.description,
       managerId: team.manager_id,
       projectId: team.project_id,
-      discordChannelId: team.discord_channel_id,
       createdAt: team.created_at,
       updatedAt: team.updated_at,
       manager: team.manager_id
@@ -174,7 +172,7 @@ teamRouter.post('/teams', (req: AuthenticatedRequest, res: Response): void => {
     return;
   }
 
-  const { name, slug, description, managerId, projectId, discordChannelId } = req.body;
+  const { name, slug, description, managerId, projectId } = req.body;
   if (!name || !name.trim()) {
     res.status(400).json({ error: 'Team name is required.' });
     return;
@@ -186,8 +184,8 @@ teamRouter.post('/teams', (req: AuthenticatedRequest, res: Response): void => {
 
   try {
     db.prepare(`
-      INSERT INTO teams (id, workspace_id, name, slug, description, manager_id, project_id, discord_channel_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO teams (id, workspace_id, name, slug, description, manager_id, project_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       teamId,
       workspaceId,
@@ -196,7 +194,6 @@ teamRouter.post('/teams', (req: AuthenticatedRequest, res: Response): void => {
       description?.trim() || '',
       managerId || null,
       projectId || 'terminal-6',
-      discordChannelId || null,
       now,
       now
     );
@@ -288,7 +285,6 @@ teamRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
         description: team.description,
         managerId: team.manager_id,
         projectId: team.project_id,
-        discordChannelId: team.discord_channel_id,
         createdAt: team.created_at,
         updatedAt: team.updated_at,
         manager: team.manager_id
@@ -474,19 +470,18 @@ teamRouter.patch('/:id', (req: AuthenticatedRequest, res: Response): void => {
       return;
     }
 
-    const { name, description, managerId, discordChannelId } = req.body;
+    const { name, description, managerId } = req.body;
     const now = new Date().toISOString();
 
     const nextName = name?.trim() || team.name;
     const nextDesc = description !== undefined ? description.trim() : team.description;
     const nextManager = managerId !== undefined ? managerId : team.manager_id;
-    const nextChannel = discordChannelId !== undefined ? discordChannelId : team.discord_channel_id;
 
     db.prepare(`
       UPDATE teams 
-      SET name = ?, description = ?, manager_id = ?, discord_channel_id = ?, updated_at = ?
+      SET name = ?, description = ?, manager_id = ?, updated_at = ?
       WHERE id = ?
-    `).run(nextName, nextDesc, nextManager, nextChannel, now, team.id);
+    `).run(nextName, nextDesc, nextManager, now, team.id);
 
     if (nextManager) {
       db.prepare(`

@@ -217,12 +217,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
                 <strong className="mono">{strikePolicy?.timezone || 'Africa/Cairo'}</strong>
               </div>
               <div>
-                <span style={{ color: 'var(--text-secondary)' }}>Discord DM Warnings:</span>{' '}
-                <span className="badge badge-verified-complete" style={{ fontSize: '11px' }}>
-                  {strikePolicy?.discord_dm_enabled !== false ? 'ENABLED' : 'DISABLED'}
-                </span>
-              </div>
-              <div>
                 <span style={{ color: 'var(--text-secondary)' }}>Workspace-Entry Warning:</span>{' '}
                 <span className="badge badge-verified-complete" style={{ fontSize: '11px' }}>
                   {strikePolicy?.workspace_entry_modal_enabled !== false ? 'ACTIVE (DEDUPLICATED)' : 'DISABLED'}

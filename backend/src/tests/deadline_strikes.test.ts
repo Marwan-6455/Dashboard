@@ -60,12 +60,6 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       INSERT INTO projects (id, workspace_id, name, description, repository_id, created_at)
       VALUES ('terminal-6', 'ws_cindermarch', 'Terminal 6', 'Core Engine & Train Simulation', 'Terminal6-Main@cindermarch', ?)
     `).run(now);
-
-    // 4. Seed Discord link for Yehia (verified)
-    testDb.prepare(`
-      INSERT INTO discord_account_links (id, user_id, discord_user_id, discord_username, verified_at, created_at, updated_at)
-      VALUES ('dal_yehia', 'usr_yehia', '123456789012345678', 'YehiaDiscord', ?, ?, ?)
-    `).run(now, now, now);
   });
 
   describe('1. Deadline Evaluation & Qualifying Strikes', () => {
@@ -259,17 +253,17 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       expect(entry.remainingStrikes).toBe(4);
       expect(entry.warningLevel).toBe('first_warning');
       expect(entry.strikes.length).toBe(1);
-      expect(entry.discordDmStatus).toBe('delivered'); // Yehia has linked discord account
+      expect(entry.notificationStatus).toBe('delivered');
 
       // Check DB record
       const eventRow = testDb.prepare('SELECT * FROM workspace_entry_events WHERE session_id = ?').get(sessionId) as any;
       expect(eventRow).toBeDefined();
       expect(eventRow.user_id).toBe('usr_yehia');
       expect(eventRow.active_strike_count).toBe(1);
-      expect(eventRow.discord_dm_status).toBe('delivered');
+      expect(eventRow.notification_status).toBe('delivered');
     });
 
-    it('deduplicates warnings within the SAME session (no repeated Discord DMs on re-renders)', () => {
+    it('deduplicates warnings within the SAME session', () => {
       const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
       createTask({
         title: 'Track Ballast LODs',
@@ -286,17 +280,10 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       const entry1 = recordWorkspaceEntry('ws_cindermarch', 'usr_yehia', sessionId, testDb);
       expect(entry1.showWarning).toBe(true);
 
-      // Clear outbox to observe new events
-      testDb.prepare("DELETE FROM discord_event_outbox WHERE event_type = 'workspace_entry_warning'").run();
-
       // Second entry within same session (e.g. Navigation or React component re-render)
       const entry2 = recordWorkspaceEntry('ws_cindermarch', 'usr_yehia', sessionId, testDb);
       expect(entry2.showWarning).toBe(true);
       expect(entry2.message).toContain('already recorded');
-
-      // No new outbox event was generated!
-      const outboxCount = testDb.prepare("SELECT COUNT(*) as c FROM discord_event_outbox WHERE event_type = 'workspace_entry_warning'").get() as any;
-      expect(outboxCount.c).toBe(0);
     });
 
     it('shows warning again on a GENUINE NEW workspace session', () => {
@@ -323,8 +310,7 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       expect(eventsCount.c).toBe(2);
     });
 
-    it('handles unlinked Discord accounts gracefully without blocking in-app warnings', () => {
-      // Joe has NO discord link
+    it('records workspace entry correctly without blocking in-app warnings', () => {
       const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
       createTask({
         title: 'Emergency Brake Lever',
@@ -338,7 +324,7 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       const entry = recordWorkspaceEntry('ws_cindermarch', 'usr_joe', 'session_joe_unlinked', testDb);
       expect(entry.showWarning).toBe(true);
       expect(entry.activeStrikes).toBe(1);
-      expect(entry.discordDmStatus).toBe('not_linked'); // Graceful fallback
+      expect(entry.notificationStatus).toBe('delivered');
     });
   });
 

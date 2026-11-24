@@ -152,7 +152,6 @@ export interface Team {
   description: string;
   manager_id?: string | null;
   project_id?: string | null;
-  discord_channel_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -349,43 +348,6 @@ export interface CompletionGateStatus {
   reasons: string[];
 }
 
-export interface DiscordAccountLink {
-  id: string;
-  user_id: string;
-  discord_user_id: string;
-  discord_username: string;
-  verified_at: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface DiscordLinkRequest {
-  id: string;
-  discord_user_id: string;
-  discord_username: string;
-  link_code: string;
-  link_code_hash: string;
-  expires_at: string;
-  created_at: string;
-}
-
-export interface DiscordGuildConfig {
-  id: string;
-  workspace_id: string;
-  guild_id: string;
-  guild_name?: string | null;
-  announcements_channel_id?: string | null;
-  engine_channel_id?: string | null;
-  qa_channel_id?: string | null;
-  design_channel_id?: string | null;
-  audio_channel_id?: string | null;
-  escalation_channel_id?: string | null;
-  reminder_policy_json?: string | null;
-  is_active: number;
-  created_at: string;
-  updated_at: string;
-}
-
 export type ScheduledReminderType =
   | 'deadline_24h'
   | 'deadline_2h'
@@ -404,46 +366,10 @@ export interface ScheduledReminder {
   reminder_type: ScheduledReminderType;
   scheduled_for: string;
   status: ReminderStatus;
-  recipient_discord_id?: string | null;
-  target_channel_id?: string | null;
   attempts: number;
   last_error?: string | null;
   created_at: string;
   sent_at?: string | null;
-}
-
-export type OutboxEventType =
-  | 'task_created'
-  | 'task_assigned'
-  | 'deadline_changed'
-  | 'status_changed'
-  | 'task_blocked'
-  | 'task_completed'
-  | 'review_requested'
-  | 'review_decision'
-  | 'test_report_ingested'
-  | 'manual_announcement'
-  | 'test_ping'
-  | 'strike_issued'
-  | 'strike_warning'
-  | 'workspace_entry_warning'
-  | 'threshold_warning'
-  | 'strike_reversed'
-  | 'member_suspended'
-  | 'member_reinstated';
-
-export interface DiscordEventOutbox {
-  id: string;
-  event_type: OutboxEventType;
-  workspace_id?: string | null;
-  task_id?: string | null;
-  payload_json: string;
-  target_channel_type: 'announcements' | 'engine' | 'qa' | 'escalation' | 'dm';
-  status: 'pending' | 'delivered' | 'failed' | 'skipped';
-  retry_count: number;
-  last_error?: string | null;
-  created_at: string;
-  processed_at?: string | null;
 }
 
 export type StrikeStatus = 'active' | 'disputed' | 'reversed' | 'excused';
@@ -478,7 +404,6 @@ export interface StrikePolicy {
   grace_period_hours: number; // default: 24
   timezone: string; // default: 'Africa/Cairo'
   manager_escalation_enabled: boolean; // default: true
-  discord_dm_enabled: boolean; // default: true
   allow_member_disputes: boolean; // default: true
   reinstatement_requires_admin: boolean; // default: true
   warning_templates?: {
@@ -499,10 +424,20 @@ export interface WorkspaceEntryEvent {
   session_id: string;
   active_strike_count: number;
   warning_level: WarningLevel;
-  discord_dm_status: 'delivered' | 'failed' | 'skipped' | 'not_linked';
-  discord_error?: string | null;
-  discord_message_id?: string | null;
+  notification_status: 'delivered' | 'skipped';
   entered_at: string;
+}
+
+export interface WorkspaceEntryWarning {
+  activeStrikes: number;
+  maxThreshold: number;
+  remainingStrikes: number;
+  warningLevel: WarningLevel;
+  isSuspended: boolean;
+  showWarning: boolean;
+  strikes: any[];
+  notificationStatus: 'delivered' | 'skipped';
+  message: string;
 }
 
 export interface WorkspaceSuspension {

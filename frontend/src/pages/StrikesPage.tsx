@@ -568,7 +568,6 @@ export const StrikesPage: React.FC<StrikesPageProps> = ({ onNavigateToTask }) =>
                       <th style={{ padding: '10px 12px' }}>Role</th>
                       <th style={{ padding: '10px 12px' }}>Active Strikes</th>
                       <th style={{ padding: '10px 12px' }}>Status</th>
-                      <th style={{ padding: '10px 12px' }}>Discord Link</th>
                       <th style={{ padding: '10px 12px', textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
@@ -601,9 +600,6 @@ export const StrikesPage: React.FC<StrikesPageProps> = ({ onNavigateToTask }) =>
                           ) : (
                             <span style={{ color: '#34d399' }}>✓ Active Access</span>
                           )}
-                        </td>
-                        <td style={{ padding: '12px', color: m.discord_username ? '#38bdf8' : '#6b7280', fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
-                          {m.discord_username ? `✓ @${m.discord_username}` : 'Not linked'}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right' }}>
                           <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
@@ -731,7 +727,7 @@ export const StrikesPage: React.FC<StrikesPageProps> = ({ onNavigateToTask }) =>
           {adminTab === 'entry-logs' && (
             <div>
               <div style={{ fontSize: '12px', color: '#9ca3af', marginBottom: '12px' }}>
-                Chronological workspace entry events and Discord DM warning delivery outcomes.
+                Chronological workspace entry events and warning delivery outcomes.
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {entryLogs.map((l) => (
@@ -758,12 +754,12 @@ export const StrikesPage: React.FC<StrikesPageProps> = ({ onNavigateToTask }) =>
                           fontSize: '11px',
                           padding: '3px 8px',
                           borderRadius: '4px',
-                          backgroundColor: l.discord_dm_status === 'delivered' ? 'rgba(16, 185, 129, 0.2)' : l.discord_dm_status === 'not_linked' ? 'rgba(107, 114, 128, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                          color: l.discord_dm_status === 'delivered' ? '#34d399' : l.discord_dm_status === 'not_linked' ? '#9ca3af' : '#f87171',
+                          backgroundColor: l.notification_status === 'delivered' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(107, 114, 128, 0.2)',
+                          color: l.notification_status === 'delivered' ? '#34d399' : '#9ca3af',
                           fontFamily: 'var(--font-mono)'
                         }}
                       >
-                        Discord: {l.discord_dm_status}
+                        Notification: {l.notification_status || 'delivered'}
                       </span>
                     </div>
                   </div>
@@ -827,15 +823,6 @@ export const StrikesPage: React.FC<StrikesPageProps> = ({ onNavigateToTask }) =>
                     onChange={(e) => setPolicyData({ ...policyData, manager_escalation_enabled: e.target.checked })}
                   />
                   Escalate 4th strike to Studio Manager
-                </label>
-
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#e5e7eb', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={policyData.discord_dm_enabled}
-                    onChange={(e) => setPolicyData({ ...policyData, discord_dm_enabled: e.target.checked })}
-                  />
-                  Send private Discord DM warnings
                 </label>
               </div>
 

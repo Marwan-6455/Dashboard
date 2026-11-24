@@ -290,40 +290,6 @@ export function seedDatabase(db = getDb()): void {
     now
   );
 
-  // 8. Ensure Discord Guild Config exists with actual guild ID and client ID
-  const guildConfig = db.prepare("SELECT * FROM discord_guild_configs WHERE workspace_id = 'ws_cindermarch'").get();
-  if (!guildConfig) {
-    db.prepare(`
-      INSERT INTO discord_guild_configs (
-        id, workspace_id, guild_id, guild_name,
-        announcements_channel_id, engine_channel_id, coding_channel_id,
-        story_channel_id, marketing_channel_id, artists_channel_id, sound_channel_id,
-        qa_channel_id, escalation_channel_id, reminder_policy_json, is_active, created_at, updated_at
-      ) VALUES (
-        'dgc_ws_cindermarch',
-        'ws_cindermarch',
-        '1394770347030483034',
-        'Cindermarch Studio Operations',
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-        ?,
-        1,
-        ?,
-        ?
-      )
-    `).run(
-      JSON.stringify({
-        timezone: 'Africa/Cairo',
-        deadline24h: true,
-        deadline2h: true,
-        deadlineDue: true,
-        overdueDaily: true,
-        escalationEnabled: true
-      }),
-      now,
-      now
-    );
-  }
-
   // 9. Seed Milestones
   const insertMilestone = db.prepare(`
     INSERT INTO milestones (id, project_id, title, description, target_date, owner_id, status, completion_requirements, completed_at, created_at, updated_at)

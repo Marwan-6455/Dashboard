@@ -5,7 +5,6 @@ import { evaluateCompletionGates } from './gateService.js';
 import { recordActivity } from './activityService.js';
 import { createNotification } from './notificationService.js';
 import { scheduleTaskReminders, cancelTaskReminders } from './reminderScheduler.js';
-import { enqueueDiscordEvent } from './discordOutboxService.js';
 import { TaskAuthService } from './taskAuthService.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
@@ -370,30 +369,8 @@ export function createTask(
 
   // Schedule persistent deadline reminders if deadline provided
   if (data.deadline) {
-    scheduleTaskReminders(id, data.deadline, workspaceId, null, db);
+    scheduleTaskReminders(id, data.deadline, workspaceId, db);
   }
-
-  // Enqueue outbox event for Discord
-  enqueueDiscordEvent(
-    'task_created',
-    {
-      taskId: id,
-      projectId,
-      projectName: projectId === 'eclipsed' ? 'Eclipsed' : 'Terminal 6',
-      title: data.title,
-      description: data.description,
-      priority,
-      status,
-      category,
-      deadline: data.deadline || null,
-      ownerId: data.ownerId || null,
-      creatorId
-    },
-    category === 'QA' ? 'qa' : 'engine',
-    id,
-    workspaceId,
-    db
-  );
 
   if (data.ownerId && data.ownerId !== creatorId) {
     createNotification(
@@ -402,20 +379,6 @@ export function createTask(
       'New Task Assigned',
       `You were assigned to ${id}: ${data.title}`,
       id,
-      db
-    );
-
-    enqueueDiscordEvent(
-      'task_assigned',
-      {
-        taskId: id,
-        title: data.title,
-        assigneeId: data.ownerId,
-        assignedBy: creatorId
-      },
-      'engine',
-      id,
-      workspaceId,
       db
     );
   }
@@ -545,21 +508,7 @@ export function updateTask(
   // Handle deadline change & persistent reminder recalculation
   if (updates.deadline !== undefined && updates.deadline !== existing.deadline) {
     recordActivity(actorId, 'deadline_changed', taskId, existing.deadline, updates.deadline, 'application', null, db);
-    scheduleTaskReminders(taskId, updates.deadline, existing.workspace_id, null, db);
-    enqueueDiscordEvent(
-      'deadline_changed',
-      {
-        taskId,
-        title: existing.title,
-        oldDeadline: existing.deadline,
-        newDeadline: updates.deadline,
-        changedBy: actorId
-      },
-      'engine',
-      taskId,
-      existing.workspace_id,
-      db
-    );
+    scheduleTaskReminders(taskId, updates.deadline, existing.workspace_id, db);
   }
 
   if (updates.ownerId !== undefined && updates.ownerId !== existing.owner_id) {
@@ -574,20 +523,6 @@ export function updateTask(
         db
       );
     }
-    enqueueDiscordEvent(
-      'task_assigned',
-      {
-        taskId,
-        title: existing.title,
-        oldOwnerId: existing.owner_id,
-        newOwnerId: updates.ownerId,
-        assignedBy: actorId
-      },
-      'engine',
-      taskId,
-      existing.workspace_id,
-      db
-    );
   }
 
   return getTaskById(taskId, db);
@@ -644,14 +579,6 @@ export function updateTaskStatus(
   // If reopened, record special activity
   if (existing.status === 'Verified Complete' && newStatus !== 'Verified Complete') {
     recordActivity(actorId, 'task_reopened', taskId, existing.status, newStatus, 'application', null, db);
-    enqueueDiscordEvent(
-      'status_changed',
-      { taskId, title: existing.title, oldStatus: existing.status, newStatus, actorId },
-      'engine',
-      taskId,
-      existing.workspace_id,
-      db
-    );
   } else if (newStatus === 'Verified Complete') {
     // Cancel obsolete reminders upon verified completion
     cancelTaskReminders(taskId, db);
@@ -667,51 +594,10 @@ export function updateTaskStatus(
         db
       );
     }
-    enqueueDiscordEvent(
-      'task_completed',
-      {
-        taskId,
-        title: existing.title,
-        completedBy: actorId,
-        ownerId: existing.owner_id,
-        category: existing.category
-      },
-      'announcements',
-      taskId,
-      existing.workspace_id,
-      db
-    );
   } else if (newStatus === 'Blocked') {
     recordActivity(actorId, 'status_changed', taskId, existing.status, newStatus, 'application', null, db);
-    enqueueDiscordEvent(
-      'task_blocked',
-      {
-        taskId,
-        title: existing.title,
-        ownerId: existing.owner_id,
-        blockedBy: actorId
-      },
-      'escalation',
-      taskId,
-      existing.workspace_id,
-      db
-    );
   } else {
     recordActivity(actorId, 'status_changed', taskId, existing.status, newStatus, 'application', null, db);
-    enqueueDiscordEvent(
-      'status_changed',
-      {
-        taskId,
-        title: existing.title,
-        oldStatus: existing.status,
-        newStatus,
-        actorId
-      },
-      'engine',
-      taskId,
-      existing.workspace_id,
-      db
-    );
   }
 
   return getTaskById(taskId, db);

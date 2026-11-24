@@ -2,7 +2,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
 import { parseDeadline } from './reminderScheduler.js';
-import { enqueueDiscordEvent } from './discordOutboxService.js';
 import { createNotification } from './notificationService.js';
 import { recordActivity } from './activityService.js';
 import {
@@ -19,7 +18,6 @@ export const DEFAULT_STRIKE_POLICY: StrikePolicy = {
   grace_period_hours: 24,
   timezone: 'Africa/Cairo',
   manager_escalation_enabled: true,
-  discord_dm_enabled: true,
   allow_member_disputes: true,
   reinstatement_requires_admin: true,
   warning_templates: {
@@ -173,63 +171,11 @@ export function sendThresholdNotification(
     relatedTaskId: null
   }, db);
 
-  // Check Discord Link
-  const link = db.prepare('SELECT discord_user_id FROM discord_account_links WHERE user_id = ?').get(userId) as
-    | { discord_user_id: string }
-    | undefined;
-
-  let discordStatus = 'skipped';
-  if (link && policy.discord_dm_enabled) {
-    try {
-      enqueueDiscordEvent(
-        'threshold_warning',
-        {
-          userId,
-          recipientDiscordId: link.discord_user_id,
-          thresholdLevel,
-          strikeId,
-          activeStrikes: thresholdLevel,
-          maxThreshold: policy.strike_threshold,
-          remainingStrikes: Math.max(0, policy.strike_threshold - thresholdLevel),
-          title,
-          message
-        },
-        'dm',
-        null,
-        workspaceId,
-        db
-      );
-      discordStatus = 'queued';
-    } catch {
-      discordStatus = 'failed';
-    }
-  }
-
-  // If 4 strikes, trigger manager escalation if enabled
-  if (thresholdLevel === 4 && policy.manager_escalation_enabled) {
-    try {
-      enqueueDiscordEvent(
-        'threshold_warning',
-        {
-          userId,
-          escalation: true,
-          thresholdLevel: 4,
-          title: `⚠️ MANAGER ESCALATION: Member Reached 4 Strikes`,
-          message: `Member ${userId} has received a 4th strike. One more strike will trigger automatic workspace suspension.`
-        },
-        'escalation',
-        null,
-        workspaceId,
-        db
-      );
-    } catch {}
-  }
-
   db.prepare(`
     INSERT INTO strike_threshold_notifications (
       id, workspace_id, user_id, threshold_level, strike_id, channel, status, error, notified_at
-    ) VALUES (?, ?, ?, ?, ?, 'in_app_and_discord', ?, null, ?)
-  `).run(notifId, workspaceId, userId, thresholdLevel, strikeId, discordStatus, now);
+    ) VALUES (?, ?, ?, ?, ?, 'in_app', 'delivered', null, ?)
+  `).run(notifId, workspaceId, userId, thresholdLevel, strikeId, now);
 }
 
 /**
@@ -295,43 +241,6 @@ export function suspendMember(
     message: reason,
     relatedTaskId: null
   }, db);
-
-  // 7. Discord notifications
-  const link = db.prepare('SELECT discord_user_id FROM discord_account_links WHERE user_id = ?').get(userId) as
-    | { discord_user_id: string }
-    | undefined;
-
-  if (link) {
-    enqueueDiscordEvent(
-      'member_suspended',
-      {
-        userId,
-        recipientDiscordId: link.discord_user_id,
-        activeStrikes,
-        reason,
-        instructions: 'Your workspace access is suspended. Contact Workspace Owner/Admin to request a review.'
-      },
-      'dm',
-      null,
-      workspaceId,
-      db
-    );
-  }
-
-  // Notify admins in escalation channel
-  enqueueDiscordEvent(
-    'member_suspended',
-    {
-      userId,
-      activeStrikes,
-      reason,
-      announcement: `Member ${userId} reached ${activeStrikes} strikes and was automatically suspended from the workspace.`
-    },
-    'escalation',
-    null,
-    workspaceId,
-    db
-  );
 
   return {
     id: suspensionId,
@@ -517,8 +426,7 @@ export function recordWorkspaceEntry(
   isSuspended: boolean;
   showWarning: boolean;
   strikes: any[];
-  discordDmStatus: 'delivered' | 'failed' | 'skipped' | 'not_linked';
-  discordError?: string | null;
+  notificationStatus: 'delivered' | 'skipped';
   message: string;
 } {
   const policy = getStrikePolicy(workspaceId, db);
@@ -561,7 +469,7 @@ export function recordWorkspaceEntry(
       isSuspended: false,
       showWarning: false,
       strikes: [],
-      discordDmStatus: 'skipped',
+      notificationStatus: 'skipped',
       message: 'No active strikes.'
     };
   }
@@ -570,10 +478,10 @@ export function recordWorkspaceEntry(
   const existingEvent = db.prepare(`
     SELECT * FROM workspace_entry_events
     WHERE workspace_id = ? AND user_id = ? AND session_id = ?
-  `).get(workspaceId, userId, sessionId) as WorkspaceEntryEvent | undefined;
+  `).get(workspaceId, userId, sessionId) as any;
 
   if (existingEvent) {
-    // Return existing warning data without duplicate Discord DM
+    // Return existing warning data
     return {
       activeStrikes,
       maxThreshold: policy.strike_threshold,
@@ -582,59 +490,13 @@ export function recordWorkspaceEntry(
       isSuspended,
       showWarning: true,
       strikes,
-      discordDmStatus: existingEvent.discord_dm_status,
-      discordError: existingEvent.discord_error,
+      notificationStatus: existingEvent.notification_status,
       message: 'Workspace entry already recorded for this session.'
     };
   }
 
   // Genuine new workspace-entry session!
-  // Check Discord Link
-  const link = db.prepare('SELECT discord_user_id, discord_username FROM discord_account_links WHERE user_id = ?').get(userId) as
-    | { discord_user_id: string; discord_username: string }
-    | undefined;
-
-  let discordDmStatus: 'delivered' | 'failed' | 'skipped' | 'not_linked' = 'not_linked';
-  let discordError: string | null = null;
-
-  if (link && policy.discord_dm_enabled) {
-    // Attempt private Discord DM
-    const taskRefs = strikes.map((s: any) => `• [${s.task_id}] ${s.task_title || 'Task'} (Missed: ${s.applicable_deadline})`).join('\n');
-    const dmText =
-      `**CINDEMARCH DEADLINE WARNING**\n` +
-      `You currently have **${activeStrikes} of ${policy.strike_threshold}** active strikes.\n` +
-      (remainingStrikes > 0 ? `Strikes remaining before workspace suspension: **${remainingStrikes}**.\n` : `**Your workspace access is SUSPENDED.**\n`) +
-      `Review your missed deadlines and outstanding tasks in Engine Hub:\n` +
-      `${clientOrigin}/tasks\n\n` +
-      (taskRefs.length > 0 ? `Recent qualifying missed deadlines:\n${taskRefs}\n\n` : '') +
-      `Further qualifying deadline misses may result in workspace suspension.`;
-
-    try {
-      enqueueDiscordEvent(
-        'workspace_entry_warning',
-        {
-          userId,
-          recipientDiscordId: link.discord_user_id,
-          activeStrikes,
-          maxThreshold: policy.strike_threshold,
-          remainingStrikes,
-          warningLevel,
-          isSuspended,
-          content: dmText,
-          dashboardUrl: `${clientOrigin}`
-        },
-        'dm',
-        null,
-        workspaceId,
-        db
-      );
-      // In synchronous or mock mode, mark delivered; if offline, enqueued
-      discordDmStatus = 'delivered';
-    } catch (err: any) {
-      discordDmStatus = 'failed';
-      discordError = err.message;
-    }
-  }
+  const notificationStatus = 'delivered';
 
   // Record workspace entry event
   const eventId = `wee_${Date.now()}_${uuidv4().slice(0, 6)}`;
@@ -642,8 +504,8 @@ export function recordWorkspaceEntry(
     db.prepare(`
       INSERT INTO workspace_entry_events (
         id, workspace_id, user_id, session_id, active_strike_count,
-        warning_level, discord_dm_status, discord_error, entered_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        warning_level, notification_status, entered_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       eventId,
       workspaceId,
@@ -651,8 +513,7 @@ export function recordWorkspaceEntry(
       sessionId,
       activeStrikes,
       warningLevel,
-      discordDmStatus,
-      discordError,
+      notificationStatus,
       now
     );
   } catch (err: any) {
@@ -667,8 +528,7 @@ export function recordWorkspaceEntry(
     isSuspended,
     showWarning: true,
     strikes,
-    discordDmStatus,
-    discordError,
+    notificationStatus,
     message: isSuspended ? 'Workspace suspended.' : 'Workspace entry warning recorded.'
   };
 }
@@ -720,29 +580,6 @@ export function reverseStrike(
       newActiveCount: activeStrikes
     }
   }, db);
-
-  // Enqueue Discord notification
-  const link = db.prepare('SELECT discord_user_id FROM discord_account_links WHERE user_id = ?').get(strike.user_id) as
-    | { discord_user_id: string }
-    | undefined;
-
-  if (link) {
-    enqueueDiscordEvent(
-      'strike_reversed',
-      {
-        userId: strike.user_id,
-        recipientDiscordId: link.discord_user_id,
-        strikeId,
-        taskId: strike.task_id,
-        reason: reversalReason.trim(),
-        currentActiveStrikes: activeStrikes
-      },
-      'dm',
-      strike.task_id,
-      strike.workspace_id,
-      db
-    );
-  }
 
   const updatedStrike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as unknown as Strike;
   return { strike: updatedStrike, activeStrikes };
@@ -961,27 +798,6 @@ export function reinstateMember(
     message: `Your Cindermarch workspace access has been reinstated. Reason: ${reason.trim()}`,
     relatedTaskId: null
   }, db);
-
-  // Discord DM notification
-  const link = db.prepare('SELECT discord_user_id FROM discord_account_links WHERE user_id = ?').get(userId) as
-    | { discord_user_id: string }
-    | undefined;
-
-  if (link) {
-    enqueueDiscordEvent(
-      'member_reinstated',
-      {
-        userId,
-        recipientDiscordId: link.discord_user_id,
-        reason: reason.trim(),
-        message: 'Your Cindermarch workspace membership has been reinstated.'
-      },
-      'dm',
-      null,
-      workspaceId,
-      db
-    );
-  }
 
   return {
     success: true,

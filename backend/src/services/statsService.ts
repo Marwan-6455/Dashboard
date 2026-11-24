@@ -231,12 +231,7 @@ export async function getDashboardOverview(
     },
     integrations: {
       uvcs: uvcsStatus,
-      unityTestRunner: configMap['unity_test_runner'] || { status: 'ready_for_ingestion' },
-      discord: {
-        status: (process.env.DISCORD_BOT_TOKEN && process.env.DISCORD_CLIENT_ID) ? 'configured' : 'not_configured',
-        clientId: process.env.DISCORD_CLIENT_ID || '1560406066867478681',
-        guildId: process.env.DISCORD_GUILD_ID || '1394770347030483034'
-      }
+      unityTestRunner: configMap['unity_test_runner'] || { status: 'ready_for_ingestion' }
     }
   };
 }

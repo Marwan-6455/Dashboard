@@ -93,7 +93,7 @@ export const Header: React.FC<HeaderProps> = ({
       case 'test-reports':
         return 'Automated Test Ingestion';
       case 'integrations':
-        return 'Discord Operations Bot';
+        return 'External Integrations';
       case 'activity':
         return 'Studio Audit Trail';
       case 'settings':

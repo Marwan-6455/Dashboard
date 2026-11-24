@@ -129,7 +129,7 @@ describe('Six Teams System, Access Control & Real Deadlines', () => {
     expect(task.deadline).toBe(futureDeadline);
 
     // Schedule reminders
-    scheduleTaskReminders(task.id, futureDeadline, 'ws_cindermarch', null, db);
+    scheduleTaskReminders(task.id, futureDeadline, 'ws_cindermarch', db);
 
     const stats = getReminderStats(db);
     // Should have 24h reminder, 2h reminder, and due-time reminder scheduled

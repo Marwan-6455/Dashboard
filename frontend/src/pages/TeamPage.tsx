@@ -21,7 +21,6 @@ import {
   Cpu,
   Layers,
   Volume2,
-  Hash,
   Activity,
   CheckSquare,
   FileCheck2
@@ -79,7 +78,6 @@ export const TeamPage: React.FC<TeamPageProps> = ({
   const [isCreateTeamModalOpen, setIsCreateTeamModalOpen] = useState(false);
   const [newTeamName, setNewTeamName] = useState('');
   const [newTeamDescription, setNewTeamDescription] = useState('');
-  const [newTeamDiscordChannel, setNewTeamDiscordChannel] = useState('');
   const [newTeamManagerId, setNewTeamManagerId] = useState('');
   const [isCreatingTeam, setIsCreatingTeam] = useState(false);
 
@@ -199,7 +197,6 @@ export const TeamPage: React.FC<TeamPageProps> = ({
         body: JSON.stringify({
           name: newTeamName.trim(),
           description: newTeamDescription.trim(),
-          discordChannelId: newTeamDiscordChannel.trim() || null,
           managerId: newTeamManagerId || null,
           projectId: 'terminal-6'
         })
@@ -208,7 +205,6 @@ export const TeamPage: React.FC<TeamPageProps> = ({
       setIsCreateTeamModalOpen(false);
       setNewTeamName('');
       setNewTeamDescription('');
-      setNewTeamDiscordChannel('');
       setNewTeamManagerId('');
       toast.success(`Studio team "${newTeamName.trim()}" created successfully.`);
       fetchTeamData();
@@ -356,12 +352,6 @@ export const TeamPage: React.FC<TeamPageProps> = ({
               <span className="badge badge-backlog" style={{ textTransform: 'uppercase' }}>
                 {t.projectId || 'terminal-6'}
               </span>
-              {t.discordChannelId && (
-                <span className="badge" style={{ backgroundColor: 'rgba(88, 101, 242, 0.15)', color: '#5865F2' }}>
-                  <Hash size={12} style={{ marginRight: '2px' }} />
-                  {t.discordChannelId}
-                </span>
-              )}
             </div>
             <p style={{ margin: 0, color: 'var(--text-secondary)', maxWidth: '720px' }}>
               {t.description || 'Dedicated departmental team for Cindermarch Studio development.'}
@@ -881,24 +871,13 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                   {team.description || 'Departmental team for Cindermarch Studio.'}
                 </div>
 
-                {/* Manager & Discord Info */}
+                {/* Manager & Department Info */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '16px', fontSize: '12px', color: 'var(--text-secondary)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span>Team Lead / Manager:</span>
                     <strong style={{ color: team.manager ? 'var(--text-white)' : 'var(--text-muted)' }}>
                       {team.manager ? team.manager.displayName : 'None Appointed'}
                     </strong>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span>Discord Channel:</span>
-                    {team.discordChannelId ? (
-                      <span className="mono" style={{ color: '#5865F2', fontSize: '11px' }}>
-                        #{team.discordChannelId}
-                      </span>
-                    ) : (
-                      <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>Unconfigured</span>
-                    )}
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1430,17 +1409,6 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                     </option>
                   ))}
                 </select>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Discord Channel ID (Optional)</label>
-                <input
-                  type="text"
-                  className="form-control mono"
-                  placeholder="e.g. 1394770347030483034"
-                  value={newTeamDiscordChannel}
-                  onChange={(e) => setNewTeamDiscordChannel(e.target.value)}
-                />
               </div>
 
               <div className="modal-footer" style={{ padding: '16px 0 0 0', marginTop: '16px' }}>

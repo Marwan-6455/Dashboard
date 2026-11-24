@@ -63,7 +63,6 @@ export function backupAndCleanTasks(db = getDb()) {
     DELETE FROM evidence;
     DELETE FROM uvcs_changesets;
     DELETE FROM scheduled_reminders;
-    DELETE FROM discord_event_outbox;
     DELETE FROM tasks;
     DELETE FROM notifications;
     DELETE FROM activity_events;
@@ -73,8 +72,6 @@ export function backupAndCleanTasks(db = getDb()) {
   // 4. Remove hardcoded demo users (Lead, Yehia, Joe)
   console.log('[Cleanup] Removing hardcoded demo user accounts (Lead, Yehia, Joe)...');
   db.exec(`
-    DELETE FROM discord_link_requests;
-    DELETE FROM discord_account_links WHERE user_id IN ('usr_lead', 'usr_yehia', 'usr_joe');
     DELETE FROM workspace_members WHERE user_id IN ('usr_lead', 'usr_yehia', 'usr_joe');
     DELETE FROM users WHERE id IN ('usr_lead', 'usr_yehia', 'usr_joe');
   `);

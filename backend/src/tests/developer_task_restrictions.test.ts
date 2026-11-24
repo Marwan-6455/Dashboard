@@ -8,7 +8,6 @@ import { runMigrations } from '../db/migrations.js';
 import { setDbForTesting } from '../db/connection.js';
 import { createSession } from '../middleware/auth.js';
 import { taskRouter } from '../routes/taskRoutes.js';
-import { botRouter } from '../routes/botRoutes.js';
 import {
   createTask,
   updateTask,
@@ -130,14 +129,6 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
       devYehiaId, now
     );
 
-    // 7. Seed Discord account links for bot commands
-    db.prepare(`
-      INSERT INTO discord_account_links (id, user_id, discord_user_id, discord_username, verified_at, created_at, updated_at)
-      VALUES 
-        ('link_dev_joe', ?, 'disc_dev_joe', 'joe_discord', ?, ?, ?),
-        ('link_sa', ?, 'disc_super_admin', 'sa_discord', ?, ?, ?)
-    `).run(devJoeId, now, now, now, superAdminId, now, now, now);
-
     // 8. Seed an Existing Task assigned to dev_joe
     const initialTask = createTask(
       {
@@ -176,7 +167,6 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
     app.use(express.json());
     app.use(cookieParser());
     app.use('/api/tasks', taskRouter);
-    app.use('/api/bot', botRouter);
   });
 
   afterEach(() => {
@@ -552,64 +542,6 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
 
     expect(resCrossEdit.status).toBe(403);
     expect(resCrossEdit.body.error).toMatch(/not authorized to (create|manage) tasks/i);
-  });
-
-  // ---------------------------------------------------------------------------
-  // 13: DISCORD BOT ENDPOINTS ENFORCE SAME AUTHORIZATION RULES
-  // ---------------------------------------------------------------------------
-  it('13: prevents Discord bot task commands from bypassing developer restrictions', async () => {
-    // 1. Developer attempting to create task via Discord bot endpoint
-    const resBotCreate = await request(app)
-      .post('/api/bot/tasks')
-      .set('x-bot-token', 'cindermarch-bot-internal-secret-key')
-      .send({
-        discordUserId: 'disc_dev_joe',
-        title: 'Discord Rogue Task',
-        description: 'Created through bot bypass attempt',
-        projectId: 'terminal-6'
-      });
-
-    expect(resBotCreate.status).toBe(403);
-    expect(resBotCreate.body.error).toMatch(/Developers (cannot create tasks|are not permitted to create tasks)/i);
-
-    // 2. Developer attempting to assign/self-assign via Discord bot endpoint
-    const resBotAssign = await request(app)
-      .patch(`/api/bot/tasks/${existingTaskId}/assign`)
-      .set('x-bot-token', 'cindermarch-bot-internal-secret-key')
-      .send({
-        discordUserId: 'disc_dev_joe',
-        actorId: devJoeId,
-        targetUsernameOrId: devJoeId
-      });
-
-    expect(resBotAssign.status).toBe(403);
-    expect(resBotAssign.body.error).toMatch(/Developers cannot assign or reassign tasks/i);
-
-    // 3. Developer attempting to change deadline via Discord bot endpoint
-    const resBotDeadline = await request(app)
-      .patch(`/api/bot/tasks/${existingTaskId}/deadline`)
-      .set('x-bot-token', 'cindermarch-bot-internal-secret-key')
-      .send({
-        discordUserId: 'disc_dev_joe',
-        deadline: '2026-12-31T18:00:00Z',
-        reason: 'Bot bypass deadline'
-      });
-
-    expect(resBotDeadline.status).toBe(403);
-    expect(resBotDeadline.body.error).toMatch(/Developers are not permitted to edit task definitions/i);
-
-    // 4. Authorized Super Admin can perform bot assignment
-    const resBotAssignAdmin = await request(app)
-      .patch(`/api/bot/tasks/${existingTaskId}/assign`)
-      .set('x-bot-token', 'cindermarch-bot-internal-secret-key')
-      .send({
-        discordUserId: 'disc_super_admin',
-        actorId: superAdminId,
-        targetUsernameOrId: devYehiaId
-      });
-
-    expect(resBotAssignAdmin.status).toBe(200);
-    expect(resBotAssignAdmin.body.task.owner_id).toBe(devYehiaId);
   });
 
   // ---------------------------------------------------------------------------

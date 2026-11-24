@@ -98,7 +98,6 @@ interface TeamData {
   managerId: string | null;
   managerName?: string;
   projectId: string;
-  discordChannelId?: string;
   membersCount?: number;
 }
 
@@ -1729,15 +1728,6 @@ export const AdministrationPage: React.FC<{ onNavigate?: (page: string, params?:
               >
                 <AlertTriangle size={14} />
                 <span>Deadline Strike & Suspension Policy</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => onNavigate && onNavigate('integrations')}
-              >
-                <Bot size={14} />
-                <span>Discord Webhook & Bot Integration</span>
               </button>
             </div>
           </div>
