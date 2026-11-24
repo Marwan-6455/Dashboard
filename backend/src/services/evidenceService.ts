@@ -4,6 +4,72 @@ import fs from 'node:fs';
 import { getDb } from '../db/connection.js';
 import { Evidence, EvidenceType } from '../types/index.js';
 import { recordActivity } from './activityService.js';
+import { TaskAuthService } from './taskAuthService.js';
+
+interface ScopedFilters {
+  taskId?: string;
+  evidenceType?: string;
+  workspaceId: string;
+  userId: string;
+}
+
+function httpError(statusCode: number, message: string): Error {
+  const err = new Error(message) as Error & { statusCode: number; status: number };
+  err.statusCode = statusCode;
+  err.status = statusCode;
+  return err;
+}
+
+function isActiveWorkspaceMember(userId: string, workspaceId: string, db = getDb()): boolean {
+  const row = db.prepare(`
+    SELECT 1 FROM workspace_members
+    WHERE workspace_id = ? AND user_id = ? AND is_suspended = 0 AND status = 'active'
+  `).get(workspaceId, userId);
+
+  return Boolean(row);
+}
+
+function isWorkspaceMember(userId: string, workspaceId: string, db = getDb()): boolean {
+  const row = db.prepare(`
+    SELECT 1 FROM workspace_members
+    WHERE workspace_id = ? AND user_id = ?
+  `).get(workspaceId, userId);
+
+  return Boolean(row);
+}
+
+function taskBelongsToWorkspace(evidence: any, workspaceId: string): boolean {
+  if (evidence.task_workspace_id === null && workspaceId !== 'ws_cindermarch') {
+    return false;
+  }
+  return (evidence.task_workspace_id ?? 'ws_cindermarch') === workspaceId;
+}
+
+function canViewEvidence(
+  evidence: any,
+  userId: string,
+  workspaceId: string,
+  perms: ReturnType<typeof TaskAuthService.getPermissions>,
+  db = getDb()
+): boolean {
+  if (!isActiveWorkspaceMember(userId, workspaceId, db)) {
+    return false;
+  }
+
+  if (evidence.task_id) {
+    return taskBelongsToWorkspace(evidence, workspaceId);
+  }
+
+  if (evidence.uploader_id === userId) {
+    return true;
+  }
+
+  if (!isWorkspaceMember(evidence.uploader_id, workspaceId, db)) {
+    return false;
+  }
+
+  return perms.canManageAll;
+}
 
 export function createEvidence(
   data: {
@@ -19,8 +85,26 @@ export function createEvidence(
     relatedChangesetId?: string | null;
   },
   uploaderId: string,
-  db = getDb()
+  workspaceIdOrDb: string | ReturnType<typeof getDb> = 'ws_cindermarch',
+  dbArg?: ReturnType<typeof getDb>
 ): Evidence {
+  const workspaceId = typeof workspaceIdOrDb === 'string' ? workspaceIdOrDb : 'ws_cindermarch';
+  const db = typeof workspaceIdOrDb === 'string' ? dbArg || getDb() : workspaceIdOrDb;
+
+  if (data.taskId) {
+    const task = db.prepare('SELECT id, workspace_id FROM tasks WHERE id = ?').get(data.taskId) as
+      | { id: string; workspace_id: string | null }
+      | undefined;
+
+    if (!task) {
+      throw httpError(404, `Task ${data.taskId} not found.`);
+    }
+
+    if ((task.workspace_id || 'ws_cindermarch') !== workspaceId) {
+      throw httpError(403, 'Access denied: Task belongs to a different workspace.');
+    }
+  }
+
   const id = `ev_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
 
@@ -78,13 +162,12 @@ export function createEvidence(
   };
 }
 
-export function getEvidence(
-  filters: {
-    taskId?: string;
-    evidenceType?: string;
-  } = {},
-  db = getDb()
-): any[] {
+export function getEvidence(filters: ScopedFilters, db = getDb()): any[] {
+  if (!isActiveWorkspaceMember(filters.userId, filters.workspaceId, db)) {
+    return [];
+  }
+
+  const perms = TaskAuthService.getPermissions(filters.userId, filters.workspaceId, db);
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -96,6 +179,23 @@ export function getEvidence(
     conditions.push('e.evidence_type = ?');
     params.push(filters.evidenceType);
   }
+
+  conditions.push(`
+    (
+      (e.task_id IS NOT NULL AND COALESCE(t.workspace_id, 'ws_cindermarch') = ?)
+      OR (
+        e.task_id IS NULL
+        AND (
+          e.uploader_id = ?
+          OR (? = 1 AND EXISTS (
+            SELECT 1 FROM workspace_members wm
+            WHERE wm.workspace_id = ? AND wm.user_id = e.uploader_id
+          ))
+        )
+      )
+    )
+  `);
+  params.push(filters.workspaceId, filters.userId, perms.canManageAll ? 1 : 0, filters.workspaceId);
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
@@ -121,7 +221,9 @@ export function getEvidenceById(id: string, db = getDb()): any {
       e.*,
       u.display_name as uploader_name,
       u.username as uploader_username,
-      t.title as task_title
+      t.title as task_title,
+      t.workspace_id as task_workspace_id,
+      t.team_id as task_team_id
     FROM evidence e
     JOIN users u ON e.uploader_id = u.id
     LEFT JOIN tasks t ON e.task_id = t.id
@@ -130,15 +232,55 @@ export function getEvidenceById(id: string, db = getDb()): any {
   return stmt.get(id);
 }
 
-export function deleteEvidence(id: string, actorId: string, db = getDb()): void {
+export function getAuthorizedEvidenceById(
+  id: string,
+  userId: string,
+  workspaceId: string,
+  db = getDb()
+): any {
   const evidence = getEvidenceById(id, db);
   if (!evidence) {
-    throw new Error(`Evidence ${id} not found.`);
+    throw httpError(404, `Evidence ${id} not found.`);
+  }
+
+  const perms = TaskAuthService.getPermissions(userId, workspaceId, db);
+  if (!canViewEvidence(evidence, userId, workspaceId, perms, db)) {
+    throw httpError(403, 'Access denied: You do not have permission to access this evidence.');
+  }
+
+  return evidence;
+}
+
+export function deleteEvidence(id: string, actorId: string, workspaceId: string, db = getDb()): void {
+  const evidence = getEvidenceById(id, db);
+  if (!evidence) {
+    throw httpError(404, `Evidence ${id} not found.`);
+  }
+
+  const belongsToWorkspace = evidence.task_id
+    ? taskBelongsToWorkspace(evidence, workspaceId)
+    : isWorkspaceMember(evidence.uploader_id, workspaceId, db);
+
+  if (!belongsToWorkspace || !isActiveWorkspaceMember(actorId, workspaceId, db)) {
+    throw httpError(403, 'Access denied: Evidence belongs to a different workspace.');
+  }
+
+  const perms = TaskAuthService.getPermissions(actorId, workspaceId, db);
+  const isUploader = evidence.uploader_id === actorId;
+  const managesTaskTeam = Boolean(
+    perms.isTeamManager &&
+      evidence.task_team_id &&
+      perms.managedTeamIds.includes(evidence.task_team_id)
+  );
+
+  if (!isUploader && !perms.canManageAll && !managesTaskTeam) {
+    throw httpError(403, 'Access denied: You are not authorized to delete this evidence.');
   }
 
   // Delete file from disk if stored locally
   if (evidence.stored_filename) {
-    const fullPath = path.resolve(process.cwd(), 'uploads', evidence.stored_filename);
+    const safeFilename = path.basename(evidence.stored_filename);
+    const fullPath = path.resolve(process.cwd(), 'uploads', safeFilename);
     if (fs.existsSync(fullPath)) {
       try {
         fs.unlinkSync(fullPath);
