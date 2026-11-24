@@ -3,8 +3,6 @@ import crypto from 'node:crypto';
 import { getDb } from '../db/connection.js';
 import { User, UserRole } from '../types/index.js';
 
-const SESSION_SECRET = process.env.SESSION_SECRET || 'cindermarch-terminal-6-secret-dev-key';
-
 export interface AuthenticatedRequest extends Request {
   user?: User;
   csrfToken?: string;
