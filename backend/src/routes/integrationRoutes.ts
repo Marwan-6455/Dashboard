@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'node:crypto';
 import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { getChangesets, getUVCSProvider, recordChangeset } from '../services/uvcsService.js';
@@ -6,6 +7,17 @@ import { createTestReport } from '../services/testReportService.js';
 import { recordActivity } from '../services/activityService.js';
 
 export const integrationRouter = Router();
+
+// Constant-time comparison. Both values must have the same length before
+// timingSafeEqual is called, otherwise it throws.
+function apiKeysMatch(supplied: string, expected: string): boolean {
+  const suppliedBuffer = Buffer.from(supplied, 'utf8');
+  const expectedBuffer = Buffer.from(expected, 'utf8');
+  if (suppliedBuffer.length !== expectedBuffer.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+}
 
 // 1. UVCS Provider Endpoints
 integrationRouter.get('/uvcs/status', authMiddleware, async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -61,9 +73,16 @@ integrationRouter.post('/unity-test-report', (req: Request, res: Response): void
   const config = cfgRow ? JSON.parse(cfgRow.value_json) : {};
 
   const apiKeyHeader = req.headers['x-api-key'] || req.query.apiKey;
-  const expectedKey = config.apiToken || 'cm-test-ingest-token-t6-dev';
+  const envKey = typeof process.env.TEST_INGEST_API_KEY === 'string' ? process.env.TEST_INGEST_API_KEY.trim() : '';
+  const configKey = typeof config.apiToken === 'string' ? config.apiToken.trim() : '';
+  const expectedKey = envKey || configKey;
 
-  if (!apiKeyHeader || apiKeyHeader !== expectedKey) {
+  if (!expectedKey) {
+    res.status(503).json({ error: 'Test ingestion is not configured.' });
+    return;
+  }
+
+  if (typeof apiKeyHeader !== 'string' || !apiKeysMatch(apiKeyHeader, expectedKey)) {
     res.status(401).json({ error: 'Invalid or missing API key for test report ingestion.' });
     return;
   }

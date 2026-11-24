@@ -306,8 +306,6 @@ export function seedDatabase(db = getDb()): void {
     JSON.stringify({
       status: 'ready_for_ingestion',
       endpoint: '/api/integrations/unity-test-report',
-      apiTokenConfigured: true,
-      apiToken: 'cm-test-ingest-token-t6-dev',
       notes: 'Ready to receive JSON test reports from Unity Test Framework via command line runner or CI webhook.'
     }),
     now

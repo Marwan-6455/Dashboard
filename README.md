@@ -91,5 +91,5 @@ Test suite covers:
 ## 6. External Integrations Status
 
 - **Unity Version Control (UVCS):** Operating in **Manual Mode**. Changeset IDs (`cs:1042`, etc.) are recorded and linked manually to tasks with honest labeling. Automated sync requires `UNITY_DEVOPS_TOKEN` or local `cm` CLI.
-- **Unity Test Framework Ingestion:** Ready for live report ingestion via `POST /api/integrations/unity-test-report`. The endpoint requires an API key in the `x-api-key` header. The expected key is read server-side from the `unity_test_runner` integration configuration (`apiToken` in `integration_configs`); it is not committed to this repository and must be supplied through your deployment's secret configuration.
+- **Unity Test Framework Ingestion:** Ready for live report ingestion via `POST /api/integrations/unity-test-report`. The endpoint requires an API key in the `x-api-key` header. The expected key is read from the `TEST_INGEST_API_KEY` environment variable first, then from the `unity_test_runner` integration configuration (`apiToken` in `integration_configs`). It is not committed to this repository; the endpoint returns `503` until a key is configured.
 - **Unity C# Editor Extension:** Architecture planned for post-MVP integration.

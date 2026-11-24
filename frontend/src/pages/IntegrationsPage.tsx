@@ -133,7 +133,7 @@ export const IntegrationsPage: React.FC = () => {
               HEADER AUTHENTICATION:
             </div>
             <div className="mono" style={{ fontSize: '12px', color: 'var(--text-white)' }}>
-              x-api-key: cm-test-ingest-token-t6-dev
+              x-api-key: $TEST_INGEST_API_KEY
             </div>
           </div>
 
