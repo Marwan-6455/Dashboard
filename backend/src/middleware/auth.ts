@@ -142,7 +142,6 @@ export function authMiddleware(req: AuthenticatedRequest, res: Response, next: N
     !url.startsWith('/api/strikes/my-status') &&
     !url.startsWith('/api/strikes/workspace-entry') &&
     !url.includes('/dispute') &&
-    !url.startsWith('/api/bot') &&
     !url.startsWith('/health')
   ) {
     const workspaceId = user.workspace_id || 'ws_cindermarch';
@@ -300,7 +299,6 @@ export function checkWorkspaceSuspension(req: AuthenticatedRequest, res: Respons
     url.startsWith('/api/strikes/my-status') ||
     url.startsWith('/api/strikes/workspace-entry') ||
     url.includes('/dispute') ||
-    url.startsWith('/api/bot') ||
     url.startsWith('/health')
   ) {
     return next();

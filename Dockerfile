@@ -22,15 +22,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 
 COPY package*.json ./
 COPY backend/package*.json ./backend/
-COPY services/discord-bot/package*.json ./services/discord-bot/
 
 RUN npm install --include=dev
 
 COPY backend/ ./backend/
-COPY services/discord-bot/ ./services/discord-bot/
 
 RUN npm --prefix backend run build
-RUN npm --prefix services/discord-bot run build
 
 # --- STAGE 3: Production Runtime ---
 FROM node:22-bookworm-slim AS runtime
@@ -45,14 +42,12 @@ ENV PORT=3001
 # Copy workspace package manifests
 COPY package*.json ./
 COPY backend/package*.json ./backend/
-COPY services/discord-bot/package*.json ./services/discord-bot/
 
 # Install production dependencies only
 RUN npm install --omit=dev
 
 # Copy built artifacts from builder stages
 COPY --from=backend-builder /app/backend/dist ./backend/dist
-COPY --from=backend-builder /app/services/discord-bot/dist ./services/discord-bot/dist
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 # Ensure persistence directories exist
