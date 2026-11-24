@@ -32,6 +32,7 @@ import {
 } from '../services/discordOutboxService.js';
 import { evaluateCompletionGates } from '../services/gateService.js';
 import { Priority, TaskStatus } from '../types/index.js';
+import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
 export const botRouter = Router();
 
@@ -539,27 +540,42 @@ botRouter.get('/deadlines', (req: Request, res: Response): void => {
   const window = (req.query.window as string) || '7days';
   const db = getDb();
 
-  let query = `
+  const { nowIso, startOfTodayIso, startOfTomorrowIso } = getDeadlineWindows();
+  const endOf7DaysIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  let windowCondition = '';
+  const params: any[] = [];
+
+  if (window === 'today') {
+    windowCondition = 't.deadline >= ? AND t.deadline < ?';
+    params.push(startOfTodayIso, startOfTomorrowIso);
+  } else if (window === 'tomorrow') {
+    const startOfDayAfterTomorrowIso = new Date(
+      new Date(startOfTomorrowIso).getTime() + 24 * 60 * 60 * 1000
+    ).toISOString();
+    windowCondition = 't.deadline >= ? AND t.deadline < ?';
+    params.push(startOfTomorrowIso, startOfDayAfterTomorrowIso);
+  } else if (window === 'overdue') {
+    windowCondition = 't.deadline < ?';
+    params.push(nowIso);
+  } else {
+    // 7days
+    windowCondition = 't.deadline >= ? AND t.deadline < ?';
+    params.push(nowIso, endOf7DaysIso);
+  }
+
+  const query = `
     SELECT t.*, u.display_name as owner_name
     FROM tasks t
     LEFT JOIN users u ON t.owner_id = u.id
-    WHERE t.status != 'Verified Complete' AND t.deadline IS NOT NULL
+    WHERE t.status != 'Verified Complete'
+      AND t.deadline IS NOT NULL
+      AND ${windowCondition}
+    ORDER BY t.deadline ASC
+    LIMIT 30
   `;
 
-  if (window === 'today') {
-    query += " AND date(t.deadline) = date('now')";
-  } else if (window === 'tomorrow') {
-    query += " AND date(t.deadline) = date('now', '+1 day')";
-  } else if (window === 'overdue') {
-    query += " AND date(t.deadline) < date('now')";
-  } else {
-    // 7 days
-    query += " AND date(t.deadline) >= date('now') AND date(t.deadline) <= date('now', '+7 days')";
-  }
-
-  query += ' ORDER BY t.deadline ASC LIMIT 30';
-
-  const tasks = db.prepare(query).all();
+  const tasks = db.prepare(query).all(...params);
   res.json({ window, total: tasks.length, tasks });
 });
 
@@ -573,6 +589,8 @@ botRouter.get('/standup', (req: Request, res: Response): void => {
   }
 
   const db = getDb();
+  const { nowIso } = getDeadlineWindows();
+  const endOf7DaysIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
   // Completed recently (last 24-48 hours)
   const completed = db.prepare(`
@@ -605,9 +623,9 @@ botRouter.get('/standup', (req: Request, res: Response): void => {
     SELECT t.id, t.title, u.display_name as owner_name, t.deadline, t.priority
     FROM tasks t
     LEFT JOIN users u ON t.owner_id = u.id
-    WHERE t.status != 'Verified Complete' AND t.deadline >= date('now') AND t.deadline <= date('now', '+7 days')
+    WHERE t.status != 'Verified Complete' AND t.deadline >= ? AND t.deadline < ?
     ORDER BY t.deadline ASC
-  `).all();
+  `).all(nowIso, endOf7DaysIso);
 
   // Pending Reviews
   const pendingReviews = db.prepare(`

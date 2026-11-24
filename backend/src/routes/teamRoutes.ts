@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
+import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
 export const teamRouter = Router();
 
@@ -36,6 +37,11 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
 
   const rawTeams = teamsStmt.all(workspaceId) as any[];
 
+  const { nowIso } = getDeadlineWindows();
+  const endOf7DaysIso = new Date(
+    Date.now() + 7 * 24 * 60 * 60 * 1000
+  ).toISOString();
+
   // For each team, fetch members and computed metrics
   const teams = rawTeams.map((team) => {
     // Members in this team
@@ -65,8 +71,8 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
     const metricsStmt = db.prepare(`
       SELECT
         COUNT(CASE WHEN status != 'Verified Complete' THEN 1 END) as active_tasks_count,
-        COUNT(CASE WHEN deadline IS NOT NULL AND deadline >= datetime('now') AND deadline <= datetime('now', '+7 days') AND status != 'Verified Complete' THEN 1 END) as due_soon_count,
-        COUNT(CASE WHEN deadline IS NOT NULL AND deadline < datetime('now') AND status != 'Verified Complete' THEN 1 END) as overdue_count,
+        COUNT(CASE WHEN deadline IS NOT NULL AND deadline >= ? AND deadline < ? AND status != 'Verified Complete' THEN 1 END) as due_soon_count,
+        COUNT(CASE WHEN deadline IS NOT NULL AND deadline < ? AND status != 'Verified Complete' THEN 1 END) as overdue_count,
         COUNT(CASE WHEN status = 'Blocked' THEN 1 END) as blocked_count,
         COUNT(CASE WHEN status = 'Ready for Review' THEN 1 END) as pending_reviews_count,
         COUNT(CASE WHEN status = 'Verified Complete' THEN 1 END) as completed_tasks_count
@@ -74,7 +80,7 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
       WHERE team_id = ? AND (workspace_id = ? OR workspace_id IS NULL)
     `);
 
-    const metrics = (metricsStmt.get(team.id, workspaceId) as any) || {
+    const metrics = (metricsStmt.get(team.id, workspaceId, nowIso, endOf7DaysIso, nowIso) as any) || {
       active_tasks_count: 0,
       due_soon_count: 0,
       overdue_count: 0,
@@ -131,7 +137,7 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
       SUM(CASE WHEN t.status = 'Ready for Review' THEN 1 ELSE 0 END) as awaiting_review_count,
       SUM(CASE WHEN t.status = 'Blocked' THEN 1 ELSE 0 END) as blocked_count,
       SUM(CASE WHEN t.status = 'Verified Complete' THEN 1 ELSE 0 END) as completed_count,
-      SUM(CASE WHEN t.deadline IS NOT NULL AND t.deadline < datetime('now') AND t.status != 'Verified Complete' THEN 1 ELSE 0 END) as overdue_count,
+      SUM(CASE WHEN t.deadline IS NOT NULL AND t.deadline < ? AND t.status != 'Verified Complete' THEN 1 ELSE 0 END) as overdue_count,
       (SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id = u.id AND r.decision = 'Pending') as pending_reviews_count,
       (SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id = u.id AND r.decision = 'Approved') as approved_reviews_count,
       (SELECT json_group_array(json_object('teamId', tm2.team_id, 'teamName', t2.name, 'role', tm2.role))
@@ -146,7 +152,7 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
     ORDER BY u.created_at ASC
   `);
 
-  const users = usersStmt.all(workspaceId, workspaceId).map((u: any) => ({
+  const users = usersStmt.all(workspaceId, workspaceId, nowIso).map((u: any) => ({
     ...u,
     roles: JSON.parse(u.roles || '[]'),
     teams: JSON.parse(u.teams_json || '[]')
@@ -259,7 +265,7 @@ teamRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
     const nowIso = new Date().toISOString();
     const sevenDaysIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
-    const dueSoonTasks = activeTasks.filter((t) => t.deadline && t.deadline >= nowIso && t.deadline <= sevenDaysIso);
+    const dueSoonTasks = activeTasks.filter((t) => t.deadline && t.deadline >= nowIso && t.deadline < sevenDaysIso);
     const overdueTasks = activeTasks.filter((t) => t.deadline && t.deadline < nowIso);
 
     // 3. Recent team activity
