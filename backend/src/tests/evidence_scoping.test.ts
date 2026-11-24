@@ -1,0 +1,323 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import request from 'supertest';
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import { DatabaseSync } from 'node:sqlite';
+import { SCHEMA_SQL } from '../db/schema.js';
+import { runMigrations } from '../db/migrations.js';
+import { setDbForTesting } from '../db/connection.js';
+import { createSession } from '../middleware/auth.js';
+import { evidenceRouter } from '../routes/evidenceRoutes.js';
+import {
+  createEvidence,
+  deleteEvidence,
+  getAuthorizedEvidenceById,
+  getEvidence,
+  getEvidenceById
+} from '../services/evidenceService.js';
+
+const MAIN = 'ws_cindermarch';
+const OTHER = 'ws_other';
+
+describe('Evidence workspace scoping and authorization', () => {
+  let db: DatabaseSync;
+  let app: express.Express;
+
+  beforeEach(() => {
+    db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    db.exec(SCHEMA_SQL);
+    runMigrations(db);
+    setDbForTesting(db);
+
+    const now = new Date().toISOString();
+    const addUser = (id: string, roles: string, workspaceId: string) => {
+      db.prepare(`
+        INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'hash', ?, ?, ?, ?)
+      `).run(id, id, id, `${id}@test.local`, roles, workspaceId, now, now);
+    };
+    addUser('usr_apex', '["owner","admin"]', MAIN);
+    addUser('usr_dev', '["developer"]', MAIN);
+    addUser('usr_dev2', '["developer"]', MAIN);
+    addUser('usr_mgr', '["team_manager"]', MAIN);
+    addUser('usr_other', '["owner","admin"]', OTHER);
+
+    const addWorkspace = (id: string, ownerId: string) => {
+      db.prepare(`
+        INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(id, id, id, ownerId, ownerId, now, now);
+    };
+    addWorkspace(MAIN, 'usr_apex');
+    addWorkspace(OTHER, 'usr_other');
+
+    const addMember = (id: string, workspaceId: string, userId: string, role: string) => {
+      db.prepare(`
+        INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+        VALUES (?, ?, ?, ?, 'active', ?)
+      `).run(id, workspaceId, userId, role, now);
+    };
+    addMember('wm_apex', MAIN, 'usr_apex', 'owner');
+    addMember('wm_dev', MAIN, 'usr_dev', 'developer');
+    addMember('wm_dev2', MAIN, 'usr_dev2', 'developer');
+    addMember('wm_mgr', MAIN, 'usr_mgr', 'team_manager');
+    addMember('wm_other', OTHER, 'usr_other', 'owner');
+
+    db.prepare(`
+      INSERT INTO projects (id, name, description, repository_id, created_at)
+      VALUES ('p_main', 'Main', 'Main project', 'main@repo', ?)
+    `).run(now);
+    db.prepare(`
+      INSERT INTO projects (id, workspace_id, name, description, repository_id, created_at)
+      VALUES ('p_other', ?, 'Other', 'Other project', 'other@repo', ?)
+    `).run(OTHER, now);
+
+    db.prepare(`
+      INSERT INTO teams (id, workspace_id, name, slug, description, manager_id, project_id, created_at, updated_at)
+      VALUES ('team_a', ?, 'Team A', 'team-a', 'Team A', 'usr_mgr', 'p_main', ?, ?)
+    `).run(MAIN, now, now);
+
+    db.prepare(`
+      INSERT INTO tasks (id, title, description, project_id, workspace_id, team_id, priority, status, creator_id, created_at, updated_at)
+      VALUES ('task_main', 'Main task', 'Main task body', 'p_main', ?, 'team_a', 'P1', 'In Progress', 'usr_apex', ?, ?)
+    `).run(MAIN, now, now);
+    db.prepare(`
+      INSERT INTO tasks (id, title, description, project_id, workspace_id, team_id, priority, status, creator_id, created_at, updated_at)
+      VALUES ('task_other', 'Other task', 'Other task body', 'p_other', ?, NULL, 'P1', 'In Progress', 'usr_other', ?, ?)
+    `).run(OTHER, now, now);
+
+    const addEvidence = (id: string, taskId: string | null, uploaderId: string) => {
+      db.prepare(`
+        INSERT INTO evidence (
+          id, task_id, uploader_id, original_filename, stored_filename, file_path,
+          content_type, file_size, evidence_type, description, created_at
+        ) VALUES (?, ?, ?, ?, '', '', 'image/png', 1, 'screenshot', ?, ?)
+      `).run(id, taskId, uploaderId, `${id}.png`, id, now);
+    };
+    addEvidence('ev_main', 'task_main', 'usr_dev');
+    addEvidence('ev_other', 'task_other', 'usr_other');
+    addEvidence('ev_standalone_dev', null, 'usr_dev');
+    addEvidence('ev_standalone_other', null, 'usr_other');
+
+    app = express();
+    app.use(express.json());
+    app.use(cookieParser());
+    app.use('/api/evidence', evidenceRouter);
+  });
+
+  afterEach(() => {
+    setDbForTesting(null);
+  });
+
+  it('lists only task evidence from the caller workspace', () => {
+    const rows = getEvidence({ workspaceId: MAIN, userId: 'usr_dev' }, db);
+    const ids = rows.map((row) => row.id);
+
+    expect(ids).toContain('ev_main');
+    expect(ids).not.toContain('ev_other');
+  });
+
+  it('hides standalone evidence from other members but shows it to workspace admins', () => {
+    const developerRows = getEvidence({ workspaceId: MAIN, userId: 'usr_dev2' }, db);
+    expect(developerRows.map((row) => row.id)).not.toContain('ev_standalone_dev');
+    expect(developerRows.map((row) => row.id)).not.toContain('ev_standalone_other');
+
+    const adminRows = getEvidence({ workspaceId: MAIN, userId: 'usr_apex' }, db);
+    expect(adminRows.map((row) => row.id)).toContain('ev_standalone_dev');
+    expect(adminRows.map((row) => row.id)).not.toContain('ev_standalone_other');
+
+    const uploaderRows = getEvidence({ workspaceId: MAIN, userId: 'usr_dev' }, db);
+    expect(uploaderRows.map((row) => row.id)).toContain('ev_standalone_dev');
+  });
+
+  it('returns raw evidence rows with task workspace and team identifiers', () => {
+    const row = getEvidenceById('ev_main', db);
+
+    expect(row.task_workspace_id).toBe(MAIN);
+    expect(row.task_team_id).toBe('team_a');
+  });
+
+  it('rejects evidence creation for a task in another workspace', () => {
+    expect.assertions(1);
+
+    try {
+      createEvidence(
+        {
+          taskId: 'task_other',
+          originalFilename: 'proof.png',
+          storedFilename: '',
+          filePath: '',
+          contentType: 'image/png',
+          fileSize: 1,
+          evidenceType: 'screenshot',
+          description: 'Cross-workspace proof'
+        },
+        'usr_dev',
+        MAIN,
+        db
+      );
+    } catch (err: any) {
+      expect(err.statusCode).toBe(403);
+    }
+  });
+
+  it('rejects evidence creation for a missing task', () => {
+    expect.assertions(1);
+
+    try {
+      createEvidence(
+        {
+          taskId: 'task_missing',
+          originalFilename: 'proof.png',
+          storedFilename: '',
+          filePath: '',
+          contentType: 'image/png',
+          fileSize: 1,
+          evidenceType: 'screenshot',
+          description: 'Missing task proof'
+        },
+        'usr_dev',
+        MAIN,
+        db
+      );
+    } catch (err: any) {
+      expect(err.statusCode).toBe(404);
+    }
+  });
+
+  it('allows only the uploader, admins and the managing team manager to delete evidence', () => {
+    expect(deleteEvidence('ev_main', 'usr_dev', MAIN, db)).toBeUndefined();
+
+    db.prepare(`
+      INSERT INTO evidence (
+        id, task_id, uploader_id, original_filename, stored_filename, file_path,
+        content_type, file_size, evidence_type, description, created_at
+      ) VALUES ('ev_main_2', 'task_main', 'usr_dev', 'ev_main_2.png', '', '', 'image/png', 1, 'screenshot', 'ev_main_2', ?)
+    `).run(new Date().toISOString());
+
+    expect(() => deleteEvidence('ev_main_2', 'usr_dev2', MAIN, db)).toThrow(/not authorized/i);
+    expect(getEvidenceById('ev_main_2', db)).toBeTruthy();
+
+    expect(deleteEvidence('ev_main_2', 'usr_mgr', MAIN, db)).toBeUndefined();
+  });
+
+  it('lets a workspace admin delete standalone evidence but blocks unrelated developers', () => {
+    expect(() => deleteEvidence('ev_standalone_dev', 'usr_dev2', MAIN, db)).toThrow(/not authorized/i);
+    expect(deleteEvidence('ev_standalone_dev', 'usr_apex', MAIN, db)).toBeUndefined();
+  });
+
+  it('blocks deleting evidence across workspaces', () => {
+    expect.assertions(1);
+
+    try {
+      deleteEvidence('ev_other', 'usr_dev', MAIN, db);
+    } catch (err: any) {
+      expect(err.statusCode).toBe(403);
+    }
+  });
+
+  it('returns 404 for a missing evidence row instead of a generic failure', () => {
+    expect.assertions(1);
+
+    try {
+      deleteEvidence('ev_missing', 'usr_apex', MAIN, db);
+    } catch (err: any) {
+      expect(err.statusCode).toBe(404);
+    }
+  });
+
+  it('authorizes individual evidence reads by workspace', () => {
+    expect(getAuthorizedEvidenceById('ev_main', 'usr_dev', MAIN, db).id).toBe('ev_main');
+
+    expect.assertions(3);
+    try {
+      getAuthorizedEvidenceById('ev_other', 'usr_dev', MAIN, db);
+    } catch (err: any) {
+      expect(err.statusCode).toBe(403);
+    }
+
+    try {
+      getAuthorizedEvidenceById('ev_missing', 'usr_dev', MAIN, db);
+    } catch (err: any) {
+      expect(err.statusCode).toBe(404);
+    }
+  });
+
+  describe('HTTP routes', () => {
+    function authHeader(userId: string): [string, string] {
+      return ['x-session-token', createSession(userId).sessionToken];
+    }
+
+    it('returns 403 for cross-workspace evidence and 404 for missing evidence', async () => {
+      const [header, token] = authHeader('usr_dev');
+
+      const cross = await request(app).get('/api/evidence/ev_other').set(header, token);
+      expect(cross.status).toBe(403);
+
+      const missing = await request(app).get('/api/evidence/ev_missing').set(header, token);
+      expect(missing.status).toBe(404);
+
+      const own = await request(app).get('/api/evidence/ev_main').set(header, token);
+      expect(own.status).toBe(200);
+      expect(own.body.evidence.id).toBe('ev_main');
+    });
+
+    it('does not leak cross-workspace evidence through the list endpoint', async () => {
+      const [header, token] = authHeader('usr_dev');
+
+      const res = await request(app).get('/api/evidence').set(header, token);
+      const ids = res.body.evidence.map((row: any) => row.id);
+
+      expect(res.status).toBe(200);
+      expect(ids).toContain('ev_main');
+      expect(ids).not.toContain('ev_other');
+    });
+
+    it('enforces delete authorization with 403 and 404 responses', async () => {
+      const [header, token] = authHeader('usr_dev2');
+
+      const denied = await request(app).delete('/api/evidence/ev_main').set(header, token);
+      expect(denied.status).toBe(403);
+
+      const missing = await request(app).delete('/api/evidence/ev_missing').set(header, token);
+      expect(missing.status).toBe(404);
+
+      const [uploaderHeader, uploaderToken] = authHeader('usr_dev');
+      const allowed = await request(app)
+        .delete('/api/evidence/ev_main')
+        .set(uploaderHeader, uploaderToken);
+      expect(allowed.status).toBe(200);
+    });
+
+    it('rejects uploads attached to a task in another workspace', async () => {
+      const [header, token] = authHeader('usr_dev');
+
+      const cross = await request(app)
+        .post('/api/evidence/upload')
+        .set(header, token)
+        .field('taskId', 'task_other')
+        .field('description', 'Cross-workspace proof')
+        .field('externalUrl', 'https://example.test/proof');
+      expect(cross.status).toBe(403);
+      expect(cross.body.error).toMatch(/different workspace/i);
+
+      const missing = await request(app)
+        .post('/api/evidence/upload')
+        .set(header, token)
+        .field('taskId', 'task_missing')
+        .field('description', 'Missing task proof')
+        .field('externalUrl', 'https://example.test/proof');
+      expect(missing.status).toBe(404);
+      expect(missing.body.error).toMatch(/not found/i);
+
+      const valid = await request(app)
+        .post('/api/evidence/upload')
+        .set(header, token)
+        .field('taskId', 'task_main')
+        .field('description', 'Valid proof')
+        .field('externalUrl', 'https://example.test/proof');
+      expect(valid.status).toBe(201);
+    });
+  });
+});
