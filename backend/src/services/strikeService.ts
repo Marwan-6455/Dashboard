@@ -410,7 +410,7 @@ export function evaluateOverdueDeadlines(
 }
 
 /**
- * Record workspace entry and handle in-app & Discord warnings
+ * Record workspace entry and handle in-app-only warnings
  */
 export function recordWorkspaceEntry(
   workspaceId: string,

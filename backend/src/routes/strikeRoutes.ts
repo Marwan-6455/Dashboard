@@ -123,7 +123,7 @@ strikeRouter.get('/my-status', (req: AuthenticatedRequest, res: Response): void 
 
 /**
  * POST /api/strikes/workspace-entry
- * Workspace-entry warning: Records entry, refreshes count, triggers Discord DM if linked, deduplicates per session
+ * Workspace-entry warning: Records entry, refreshes count, delivers in-app notification, deduplicates per session
  */
 strikeRouter.post('/workspace-entry', (req: AuthenticatedRequest, res: Response): void => {
   if (!req.user) {
