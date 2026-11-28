@@ -1011,6 +1011,8 @@ export function runMigrations(db: DatabaseSync): void {
 
       // Step 3: Create workspace_members_new with canonical roles check constraint
       db.exec(`
+        DROP TABLE IF EXISTS workspace_members_new;
+        DROP TABLE IF EXISTS workspace_invitations_new;
         CREATE TABLE workspace_members_new (
           id TEXT PRIMARY KEY,
           workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -1036,11 +1038,67 @@ export function runMigrations(db: DatabaseSync): void {
           ${selectIsSuspended}, ${selectSuspendedAt}, ${selectSuspensionReason}, ${selectReinstatedAt}, ${selectReinstatedBy}, ${selectReinstatementReason}
         FROM workspace_members;
 
+        DROP TRIGGER IF EXISTS trg_restrict_developer_task_creation;
+        DROP TRIGGER IF EXISTS trg_restrict_developer_task_updates;
+
         DROP TABLE workspace_members;
         ALTER TABLE workspace_members_new RENAME TO workspace_members;
 
         CREATE INDEX IF NOT EXISTS idx_wm_ws ON workspace_members(workspace_id);
         CREATE INDEX IF NOT EXISTS idx_wm_user ON workspace_members(user_id);
+
+        CREATE TRIGGER IF NOT EXISTS trg_restrict_developer_task_creation
+        BEFORE INSERT ON tasks
+        FOR EACH ROW
+        WHEN (
+          NEW.creator_id IS NOT NULL AND
+          EXISTS (
+            SELECT 1 FROM workspace_members wm 
+            WHERE wm.user_id = NEW.creator_id 
+              AND (NEW.workspace_id IS NULL OR wm.workspace_id = NEW.workspace_id)
+              AND wm.role IN ('developer', 'reviewer', 'team_member', 'designer', 'qa')
+              AND NOT EXISTS (
+                SELECT 1 FROM workspace_members wm2 
+                WHERE wm2.user_id = NEW.creator_id 
+                  AND (NEW.workspace_id IS NULL OR wm2.workspace_id = NEW.workspace_id)
+                  AND wm2.role IN ('owner', 'super_admin', 'admin', 'team_manager')
+              )
+          )
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Access denied: Developers are not permitted to create tasks.');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_restrict_developer_task_updates
+        BEFORE UPDATE ON tasks
+        FOR EACH ROW
+        WHEN (
+          NEW.last_edited_by IS NOT NULL AND
+          (
+            NEW.title != OLD.title OR 
+            NEW.description != OLD.description OR 
+            NEW.priority != OLD.priority OR 
+            NEW.deadline IS NOT OLD.deadline OR 
+            NEW.owner_id IS NOT OLD.owner_id OR 
+            NEW.team_id IS NOT OLD.team_id OR 
+            NEW.project_id != OLD.project_id
+          ) AND
+          EXISTS (
+            SELECT 1 FROM workspace_members wm 
+            WHERE wm.user_id = NEW.last_edited_by 
+              AND (NEW.workspace_id IS NULL OR wm.workspace_id = NEW.workspace_id)
+              AND wm.role IN ('developer', 'reviewer', 'team_member', 'designer', 'qa')
+              AND NOT EXISTS (
+                SELECT 1 FROM workspace_members wm2 
+                WHERE wm2.user_id = NEW.last_edited_by 
+                  AND (NEW.workspace_id IS NULL OR wm2.workspace_id = NEW.workspace_id)
+                  AND wm2.role IN ('owner', 'super_admin', 'admin', 'team_manager')
+              )
+          )
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Access denied: Developers are not permitted to edit task definitions, priority, deadlines, or assignments.');
+        END;
 
         CREATE TRIGGER IF NOT EXISTS trg_enforce_super_admin_limit_insert
         BEFORE INSERT ON workspace_members
@@ -1361,6 +1419,179 @@ export function runMigrations(db: DatabaseSync): void {
       console.log('Migration 016 (unique_lower_email) applied successfully.');
     } catch (err) {
       console.error('Error applying migration 016:', err);
+      throw err;
+    }
+  }
+
+  // Migration 017: Add designer and qa to workspace_members and workspace_invitations role CHECK constraints
+  const m17 = stmt.get('017_add_designer_qa_roles');
+  if (!m17) {
+    try {
+      console.log('[Migration 017] Adding designer and qa to role CHECK constraints...');
+      db.exec('PRAGMA foreign_keys = OFF;');
+
+      db.exec(`
+        DROP TABLE IF EXISTS workspace_members_new;
+        DROP TABLE IF EXISTS workspace_invitations_new;
+        CREATE TABLE workspace_members_new (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          role TEXT NOT NULL CHECK(role IN ('owner', 'super_admin', 'admin', 'team_manager', 'team_member', 'developer', 'reviewer', 'designer', 'qa')),
+          status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'pending_approval', 'suspended', 'rejected')),
+          joined_at TEXT NOT NULL,
+          is_suspended INTEGER NOT NULL DEFAULT 0,
+          suspended_at TEXT,
+          suspension_reason TEXT,
+          reinstated_at TEXT,
+          reinstated_by TEXT REFERENCES users(id),
+          reinstatement_reason TEXT,
+          UNIQUE(workspace_id, user_id)
+        );
+
+        INSERT INTO workspace_members_new (
+          id, workspace_id, user_id, role, status, joined_at,
+          is_suspended, suspended_at, suspension_reason, reinstated_at, reinstated_by, reinstatement_reason
+        )
+        SELECT
+          id, workspace_id, user_id, role, status, joined_at,
+          is_suspended, suspended_at, suspension_reason, reinstated_at, reinstated_by, reinstatement_reason
+        FROM workspace_members;
+
+        DROP TRIGGER IF EXISTS trg_restrict_developer_task_creation;
+        DROP TRIGGER IF EXISTS trg_restrict_developer_task_updates;
+
+        DROP TABLE workspace_members;
+        ALTER TABLE workspace_members_new RENAME TO workspace_members;
+
+        CREATE INDEX IF NOT EXISTS idx_wm_ws ON workspace_members(workspace_id);
+        CREATE INDEX IF NOT EXISTS idx_wm_user ON workspace_members(user_id);
+
+        CREATE TRIGGER IF NOT EXISTS trg_restrict_developer_task_creation
+        BEFORE INSERT ON tasks
+        FOR EACH ROW
+        WHEN (
+          NEW.creator_id IS NOT NULL AND
+          EXISTS (
+            SELECT 1 FROM workspace_members wm 
+            WHERE wm.user_id = NEW.creator_id 
+              AND (NEW.workspace_id IS NULL OR wm.workspace_id = NEW.workspace_id)
+              AND wm.role IN ('developer', 'reviewer', 'team_member', 'designer', 'qa')
+              AND NOT EXISTS (
+                SELECT 1 FROM workspace_members wm2 
+                WHERE wm2.user_id = NEW.creator_id 
+                  AND (NEW.workspace_id IS NULL OR wm2.workspace_id = NEW.workspace_id)
+                  AND wm2.role IN ('owner', 'super_admin', 'admin', 'team_manager')
+              )
+          )
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Access denied: Developers are not permitted to create tasks.');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_restrict_developer_task_updates
+        BEFORE UPDATE ON tasks
+        FOR EACH ROW
+        WHEN (
+          NEW.last_edited_by IS NOT NULL AND
+          (
+            NEW.title != OLD.title OR 
+            NEW.description != OLD.description OR 
+            NEW.priority != OLD.priority OR 
+            NEW.deadline IS NOT OLD.deadline OR 
+            NEW.owner_id IS NOT OLD.owner_id OR 
+            NEW.team_id IS NOT OLD.team_id OR 
+            NEW.project_id != OLD.project_id
+          ) AND
+          EXISTS (
+            SELECT 1 FROM workspace_members wm 
+            WHERE wm.user_id = NEW.last_edited_by 
+              AND (NEW.workspace_id IS NULL OR wm.workspace_id = NEW.workspace_id)
+              AND wm.role IN ('developer', 'reviewer', 'team_member', 'designer', 'qa')
+              AND NOT EXISTS (
+                SELECT 1 FROM workspace_members wm2 
+                WHERE wm2.user_id = NEW.last_edited_by 
+                  AND (NEW.workspace_id IS NULL OR wm2.workspace_id = NEW.workspace_id)
+                  AND wm2.role IN ('owner', 'super_admin', 'admin', 'team_manager')
+              )
+          )
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Access denied: Developers are not permitted to edit task definitions, priority, deadlines, or assignments.');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_enforce_super_admin_limit_insert
+        BEFORE INSERT ON workspace_members
+        FOR EACH ROW
+        WHEN NEW.role IN ('owner', 'super_admin') AND NEW.workspace_id = 'ws_cindermarch'
+        BEGIN
+          SELECT CASE
+            WHEN (
+              SELECT COUNT(*) FROM workspace_members
+              WHERE workspace_id = NEW.workspace_id
+                AND role IN ('owner', 'super_admin')
+                AND user_id != NEW.user_id
+            ) >= 3
+            THEN RAISE(ABORT, 'Access control limit reached: Exactly three accounts may hold Super Admin or Owner privileges in Cindermarch Studio.')
+          END;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_enforce_super_admin_limit_update
+        BEFORE UPDATE OF role ON workspace_members
+        FOR EACH ROW
+        WHEN NEW.role IN ('owner', 'super_admin') AND NEW.workspace_id = 'ws_cindermarch'
+        BEGIN
+          SELECT CASE
+            WHEN (
+              SELECT COUNT(*) FROM workspace_members
+              WHERE workspace_id = NEW.workspace_id
+                AND role IN ('owner', 'super_admin')
+                AND user_id != NEW.user_id
+            ) >= 3
+            THEN RAISE(ABORT, 'Access control limit reached: Exactly three accounts may hold Super Admin or Owner privileges in Cindermarch Studio.')
+          END;
+        END;
+
+        CREATE TABLE workspace_invitations_new (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          email TEXT NOT NULL,
+          invitation_token TEXT UNIQUE NOT NULL,
+          role TEXT NOT NULL CHECK(role IN ('owner', 'super_admin', 'admin', 'team_manager', 'team_member', 'developer', 'reviewer', 'designer', 'qa')),
+          status TEXT NOT NULL CHECK(status IN ('pending', 'accepted', 'revoked', 'expired')),
+          invited_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          team_id TEXT
+        );
+
+        INSERT INTO workspace_invitations_new (
+          id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at, team_id
+        )
+        SELECT
+          id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at, team_id
+        FROM workspace_invitations;
+
+        DROP TABLE workspace_invitations;
+        ALTER TABLE workspace_invitations_new RENAME TO workspace_invitations;
+
+        CREATE INDEX IF NOT EXISTS idx_wi_token ON workspace_invitations(invitation_token);
+      `);
+
+      db.exec('PRAGMA foreign_keys = ON;');
+      const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+      if (fkViolations && fkViolations.length > 0) {
+        throw new Error('Foreign key integrity violation during migration 017');
+      }
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '017_add_designer_qa_roles',
+        new Date().toISOString()
+      );
+      console.log('Migration 017 (add_designer_qa_roles) applied successfully.');
+    } catch (err) {
+      db.exec('PRAGMA foreign_keys = ON;');
+      console.error('Error applying migration 017:', err);
       throw err;
     }
   }

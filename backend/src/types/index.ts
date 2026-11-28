@@ -5,7 +5,9 @@ export type UserRole =
   | 'team_manager'
   | 'team_member'
   | 'developer'
-  | 'reviewer';
+  | 'reviewer'
+  | 'designer'
+  | 'qa';
 
 export interface User {
   id: string;

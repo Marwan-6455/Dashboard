@@ -58,11 +58,10 @@ export function acceptInvitationForUser(
   `).run(`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, now);
 
   if (inv.team_id) {
-    const teamRole = inv.role === 'team_manager' ? 'manager' : 'member';
     db.prepare(`
       INSERT OR IGNORE INTO team_members (id, team_id, user_id, role, joined_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, teamRole, now);
+      VALUES (?, ?, ?, 'member', ?)
+    `).run(`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now);
   }
 
   db.prepare("UPDATE workspace_invitations SET status = 'accepted' WHERE id = ?").run(inv.id);
