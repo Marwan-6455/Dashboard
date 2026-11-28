@@ -105,3 +105,51 @@ Copy the resulting file off the volume. To restore, stop the service, replace `c
 - Every API request (except `/health` and `/api/integrations/unity-test-report`) requires a valid `Cf-Access-Jwt-Assertion` token verified against Cloudflare's JWKS.
 - No secrets are stored in the repository; all are supplied through the hosting environment.
 - Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) require `Origin === CLIENT_ORIGIN` and the `x-cindermarch-request: 1` header.
+
+## 8. Changing or recovering a user's email
+
+User emails are immutable inside the Hub because `users.email` is the identity matched against verified Cloudflare Access JWT claims. When a teammate changes email addresses or loses access to their email, a database administrator must update it manually:
+
+1. **Confirm no existing account uses the new email (case-insensitively):**
+
+   ```sql
+   SELECT id, username, email
+   FROM users
+   WHERE LOWER(email) = '<new_lowercased_email>';
+   ```
+
+   Stop if this returns any row.
+
+2. **Update the user's email in a single statement:**
+
+   ```sql
+   UPDATE users
+   SET email = '<new_lowercased_email>', updated_at = '<now_iso8601>'
+   WHERE id = '<user_id>';
+   ```
+
+3. **Update Cloudflare Access:** Add `<new_lowercased_email>` to the Access **Allow** policy and remove `<old_email>`.
+4. **Revoke active Access sessions:** In **Cloudflare Zero Trust** -> **My Team** -> **Users**, revoke the user's active sessions.
+5. **Record the change in `activity_events`:**
+
+   ```sql
+   INSERT INTO activity_events (
+     id, actor_id, action, related_task_id, previous_value, new_value, source, metadata_json, created_at
+   ) VALUES (
+     '<event_id>',
+     '<admin_user_id>',
+     'user_email_changed',
+     NULL,
+     '<old_email>',
+     '<new_lowercased_email>',
+     'manual_admin',
+     '{"targetUserId":"<user_id>","reason":"<reason>"}',
+     '<now_iso8601>'
+   );
+   ```
+
+### Owner locked out
+
+If the workspace owner loses access to their email, follow the same steps above targeting the owner row (look up `owner_id` from `workspaces WHERE id = 'ws_cindermarch'`), update `users.email` to the owner's new lowercased email, update the Cloudflare Access **Allow** policy, revoke the old Access sessions in Zero Trust, and insert the `activity_events` audit row.
+
+> **Warning:** Always maintain a second admin account in the workspace (and in the Cloudflare Access Allow policy) so routine access recovery and administration do not require direct database intervention.
