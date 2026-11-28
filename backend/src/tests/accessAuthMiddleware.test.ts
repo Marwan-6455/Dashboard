@@ -207,4 +207,47 @@ describe('Cloudflare Access Auth Middleware', () => {
     expect(logged).toContain('/api/tasks');
     expect(logged).not.toContain(badToken);
   });
+
+  it('matches the strike dispute suspension exemption strictly by method and exact path', async () => {
+    const suspToken = await signTokenFor('suspended@cindermarch.studio');
+
+    // Allowed through suspension check: POST /api/strikes/:id/dispute
+    // (returns 400 validation error because body is empty, NOT 403 suspended)
+    const allowedRes = await request(app)
+      .post('/api/strikes/strk_123/dispute')
+      .set('Cf-Access-Jwt-Assertion', suspToken)
+      .set('Origin', CLIENT_ORIGIN)
+      .set('x-cindermarch-request', '1')
+      .send({});
+    expect(allowedRes.status).not.toBe(403);
+
+    // Rejected by suspension check (403): wrong resource, extra segment, wrong method, suffix trick
+    for (const reqPromise of [
+      request(app)
+        .post('/api/tasks/x/dispute')
+        .set('Cf-Access-Jwt-Assertion', suspToken)
+        .set('Origin', CLIENT_ORIGIN)
+        .set('x-cindermarch-request', '1')
+        .send({}),
+      request(app)
+        .post('/api/strikes/a/b/dispute')
+        .set('Cf-Access-Jwt-Assertion', suspToken)
+        .set('Origin', CLIENT_ORIGIN)
+        .set('x-cindermarch-request', '1')
+        .send({}),
+      request(app)
+        .post('/api/strikes/a/dispute-all')
+        .set('Cf-Access-Jwt-Assertion', suspToken)
+        .set('Origin', CLIENT_ORIGIN)
+        .set('x-cindermarch-request', '1')
+        .send({}),
+      request(app)
+        .get('/api/strikes/a/dispute')
+        .set('Cf-Access-Jwt-Assertion', suspToken)
+    ]) {
+      const res = await reqPromise;
+      expect(res.status).toBe(403);
+      expect(res.body.isSuspended).toBe(true);
+    }
+  });
 });

@@ -43,6 +43,8 @@ function mutationRequestIsTrusted(req: Request): boolean {
   return typeof requestHeader === 'string' && requestHeader === MUTATION_REQUEST_HEADER_VALUE;
 }
 
+const STRIKE_DISPUTE_ROUTE_RE = /^\/api\/strikes\/[^/]+\/dispute$/;
+
 export function isSuspensionExemptRoute(req: Request): boolean {
   const url = ((req.baseUrl || '') + (req.path || '')).replace(/\/+$/, '');
   const method = req.method.toUpperCase();
@@ -51,10 +53,13 @@ export function isSuspensionExemptRoute(req: Request): boolean {
     return true;
   }
 
+  if (method === 'POST' && STRIKE_DISPUTE_ROUTE_RE.test(url)) {
+    return true;
+  }
+
   return (
     url.startsWith('/api/strikes/my-status') ||
     url.startsWith('/api/strikes/workspace-entry') ||
-    url.includes('/dispute') ||
     url === '/health' ||
     url.startsWith('/health/')
   );
