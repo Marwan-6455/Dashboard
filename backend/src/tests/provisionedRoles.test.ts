@@ -57,7 +57,7 @@ describe('Provisioned User Role Alignment with TaskAuthService.getPermissions', 
 
   it.each(expectedByRole)(
     'provisions role $role with matching TaskAuthService.getPermissions flags',
-    ({ role, isApexOwner, isSuperAdmin, isTeamManager, isDeveloper, canManageAll }) => {
+    async ({ role, isApexOwner, isSuperAdmin, isTeamManager, isDeveloper, canManageAll }) => {
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
       const email = `user.${role}@cindermarch.studio`;
@@ -67,7 +67,7 @@ describe('Provisioned User Role Alignment with TaskAuthService.getPermissions', 
         VALUES (?, 'ws_cindermarch', ?, ?, ?, 'pending', 'usr_owner', ?, ?)
       `).run(`inv_${role}`, email, `tok_${role}`, role, now, expiresAt);
 
-      const user = provisionInvitedUserByEmail(email, db);
+      const user = await provisionInvitedUserByEmail(email, db);
       expect(user).not.toBeNull();
 
       const perms = TaskAuthService.getPermissions(user!.id, 'ws_cindermarch', db);

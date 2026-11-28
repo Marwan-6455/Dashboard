@@ -168,23 +168,21 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
   // B. APEX AUTHORITY GOVERNANCE & 2-SLOT SUPER ADMIN LIMIT
   // ---------------------------------------------------------------------------
   describe('Apex Authority & Super Admin Governance', () => {
-    it('allows Primary Owner to appoint exactly two Super Admins', () => {
+    it('allows Primary Owner to appoint exactly two Super Admins', async () => {
       // Appoint first Super Admin
-      const sa1 = AdminService.appointSuperAdmin({
+      const sa1 = await AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: superAdmin1Id,
-        passwordConfirmation: ownerPassword,
         reason: 'Appointing First Super Admin'
       });
       expect(sa1.success).toBe(true);
 
       // Appoint second Super Admin
-      const sa2 = AdminService.appointSuperAdmin({
+      const sa2 = await AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: superAdmin2Id,
-        passwordConfirmation: ownerPassword,
         reason: 'Appointing Second Super Admin'
       });
       expect(sa2.success).toBe(true);
@@ -196,30 +194,27 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       expect(overview.superAdmins).toHaveLength(2);
     });
 
-    it('transactionally prevents appointing a third Super Admin (enforcing strict limit of 2)', () => {
+    it('transactionally prevents appointing a third Super Admin (enforcing strict limit of 2)', async () => {
       // Fill slot 1 and 2
-      AdminService.appointSuperAdmin({
+      await AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
-        targetUserId: superAdmin1Id,
-        passwordConfirmation: ownerPassword
+        targetUserId: superAdmin1Id
       });
-      AdminService.appointSuperAdmin({
+      await AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
-        targetUserId: superAdmin2Id,
-        passwordConfirmation: ownerPassword
+        targetUserId: superAdmin2Id
       });
 
       // Attempt slot 3 -> Must fail
-      expect(() => {
+      await expect(
         AdminService.appointSuperAdmin({
           workspaceId: 'ws_cindermarch',
           actorId: ownerId,
-          targetUserId: extraUserId,
-          passwordConfirmation: ownerPassword
-        });
-      }).toThrow(/Super Admin limit reached/);
+          targetUserId: extraUserId
+        })
+      ).rejects.toThrow(/Super Admin limit reached/);
 
       // Also verify database trigger enforces it on direct insert/update
       expect(() => {
@@ -227,7 +222,7 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       }).toThrow(/Access control limit reached/);
     });
 
-    it('prohibits demoting, suspending, or revoking the Primary Owner account', () => {
+    it('prohibits demoting, suspending, or revoking the Primary Owner account', async () => {
       // Cannot demote Primary Owner
       expect(() => {
         AdminService.changeMemberRole({
@@ -249,44 +244,40 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       }).toThrow(/Primary Owner account cannot be suspended/);
 
       // Cannot revoke Primary Owner
-      expect(() => {
+      await expect(
         AdminService.revokeSuperAdmin({
           workspaceId: 'ws_cindermarch',
           actorId: ownerId,
-          targetUserId: ownerId,
-          passwordConfirmation: ownerPassword
-        });
-      }).toThrow(/Primary Owner already holds top-level authority|cannot be revoked/);
+          targetUserId: ownerId
+        })
+      ).rejects.toThrow(/Primary Owner already holds top-level authority|cannot be revoked/);
     });
 
-    it('prevents Super Admins from appointing or revoking other Super Admins', () => {
+    it('prevents Super Admins from appointing or revoking other Super Admins', async () => {
       // Appoint SA1
-      AdminService.appointSuperAdmin({
+      await AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
-        targetUserId: superAdmin1Id,
-        passwordConfirmation: ownerPassword
+        targetUserId: superAdmin1Id
       });
 
       // SA1 tries to appoint SA2
-      expect(() => {
+      await expect(
         AdminService.appointSuperAdmin({
           workspaceId: 'ws_cindermarch',
           actorId: superAdmin1Id,
-          targetUserId: superAdmin2Id,
-          passwordConfirmation: 'StandardPass123!'
-        });
-      }).toThrow(/Only the Primary Owner has authority/);
+          targetUserId: superAdmin2Id
+        })
+      ).rejects.toThrow(/Only the Primary Owner has authority/);
 
       // SA1 tries to revoke SA1 or others
-      expect(() => {
+      await expect(
         AdminService.revokeSuperAdmin({
           workspaceId: 'ws_cindermarch',
           actorId: superAdmin1Id,
-          targetUserId: superAdmin1Id,
-          passwordConfirmation: 'StandardPass123!'
-        });
-      }).toThrow(/Only the Primary Owner has authority/);
+          targetUserId: superAdmin1Id
+        })
+      ).rejects.toThrow(/Only the Primary Owner has authority/);
     });
   });
 
@@ -328,11 +319,10 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
 
     it('permits authorized Super Admins to access admin overview and manage permitted roles', async () => {
       // Appoint SA1
-      AdminService.appointSuperAdmin({
+      await AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
-        targetUserId: superAdmin1Id,
-        passwordConfirmation: ownerPassword
+        targetUserId: superAdmin1Id
       });
 
       const saHeaders = authHeadersFor(superAdmin1Id);

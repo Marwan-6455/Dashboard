@@ -156,9 +156,9 @@ describe('Invitation Role Allow-List & Provisioning Failure Handling', () => {
   });
 
   it('returns 403 without 500 if provisioning throws an unexpected error', async () => {
-    vi.spyOn(invitationService, 'provisionInvitedUserByEmail').mockImplementationOnce(() => {
-      throw new Error('Simulated trigger failure');
-    });
+    vi.spyOn(invitationService, 'provisionInvitedUserByEmail').mockRejectedValueOnce(
+      new Error('Simulated trigger failure')
+    );
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const res = await request(app)

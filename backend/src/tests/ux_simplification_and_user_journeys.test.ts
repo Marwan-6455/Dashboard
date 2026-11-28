@@ -283,7 +283,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
   });
 
   // 7. The Apex Authority manages the two Super Admin appointments
-  it('Journey 7: Apex Authority manages the two Super Admin appointments and enforces limit', () => {
+  it('Journey 7: Apex Authority manages the two Super Admin appointments and enforces limit', async () => {
     // Seed 3 candidate accounts
     const now = new Date().toISOString();
     const candidateHash = '';
@@ -304,21 +304,19 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     `).run(now, now, now);
 
     // Appoint slot 1
-    const app1 = AdminService.appointSuperAdmin({
+    const app1 = await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: ownerId,
       targetUserId: 'usr_cand1',
-      passwordConfirmation: ownerPassword,
       reason: 'First appointment'
     });
     expect(app1.success).toBe(true);
 
     // Appoint slot 2
-    const app2 = AdminService.appointSuperAdmin({
+    const app2 = await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: ownerId,
       targetUserId: 'usr_cand2',
-      passwordConfirmation: ownerPassword,
       reason: 'Second appointment'
     });
     expect(app2.success).toBe(true);
@@ -329,22 +327,20 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     expect(overview.superAdminSlots.available).toBe(0);
 
     // Appoint slot 3 should be rejected (max 2)
-    expect(() =>
+    await expect(
       AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: 'usr_cand3',
-        passwordConfirmation: ownerPassword,
         reason: 'Third appointment'
       })
-    ).toThrow(/limit reached/i);
+    ).rejects.toThrow(/limit reached/i);
 
     // Revoking slot 1 frees up a slot
-    const rev = AdminService.revokeSuperAdmin({
+    const rev = await AdminService.revokeSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: ownerId,
       targetUserId: 'usr_cand1',
-      passwordConfirmation: ownerPassword,
       reason: 'Revocation test'
     });
     expect(rev.success).toBe(true);

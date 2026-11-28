@@ -1,8 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { User, UserRole } from '../types/index.js';
-import { recordActivity } from './activityService.js';
+import { buildActivityStatement } from './activityService.js';
 
 export const INVITABLE_ROLES = [
   'team_member',
@@ -151,7 +153,7 @@ interface InvitationRow {
   expires_at: string;
 }
 
-function deriveUniqueUsername(email: string, db: DatabaseSync): string {
+async function deriveUniqueUsername(email: string, db: Db): Promise<string> {
   const localPart = email.split('@')[0] || 'member';
   const base =
     localPart
@@ -160,7 +162,7 @@ function deriveUniqueUsername(email: string, db: DatabaseSync): string {
       .replace(/^_+|_+$/g, '') || 'member';
 
   let candidate = base;
-  while (db.prepare('SELECT id FROM users WHERE username = ?').get(candidate)) {
+  while (await db.get('SELECT id FROM users WHERE username = ?', [candidate])) {
     candidate = `${base}_${uuidv4().slice(0, 6)}`;
   }
   return candidate;
@@ -180,29 +182,41 @@ function deriveDisplayName(email: string): string {
 }
 
 export function acceptInvitationForUser(
-  db: DatabaseSync,
   inv: InvitationRow,
   userId: string,
   now: string
-): void {
-  db.prepare(`
-    INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
-    VALUES (?, ?, ?, ?, 'active', ?)
-    ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role, status = 'active'
-  `).run(`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, now);
+): DbBatchStatement[] {
+  const statements: DbBatchStatement[] = [
+    {
+      sql: `
+        INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+        VALUES (?, ?, ?, ?, 'active', ?)
+        ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role, status = 'active'
+      `,
+      params: [`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, now]
+    }
+  ];
 
   if (inv.team_id) {
-    db.prepare(`
-      INSERT OR IGNORE INTO team_members (id, team_id, user_id, role, joined_at)
-      VALUES (?, ?, ?, 'member', ?)
-    `).run(`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now);
+    statements.push({
+      sql: `
+        INSERT OR IGNORE INTO team_members (id, team_id, user_id, role, joined_at)
+        VALUES (?, ?, ?, 'member', ?)
+      `,
+      params: [`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now]
+    });
   }
 
-  db.prepare("UPDATE workspace_invitations SET status = 'accepted' WHERE id = ?").run(inv.id);
-  db.prepare('UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ?').run(inv.workspace_id, now, userId);
-
-  recordActivity(
+  statements.push(
     {
+      sql: "UPDATE workspace_invitations SET status = 'accepted' WHERE id = ? AND status = 'pending'",
+      params: [inv.id]
+    },
+    {
+      sql: 'UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ?',
+      params: [inv.workspace_id, now, userId]
+    },
+    buildActivityStatement({
       actorId: userId,
       action: 'invitation_accepted',
       newValue: inv.role,
@@ -212,96 +226,104 @@ export function acceptInvitationForUser(
         workspaceId: inv.workspace_id,
         role: inv.role
       }
-    },
-    db
+    })
   );
+
+  return statements;
 }
 
 /**
  * Provision a user and workspace membership on first authenticated request when
  * a pending, non-expired invitation exists for the verified email.
- * Runs inside BEGIN IMMEDIATE so concurrent first requests create only one user.
+ * Uses a single atomic Db.batch with a guarded user INSERT so concurrent
+ * requests create at most one user and any failure rolls back completely.
  */
-export function provisionInvitedUserByEmail(
+export async function provisionInvitedUserByEmail(
   normalizedEmail: string,
-  db: DatabaseSync = getDb()
-): User | null {
+  dbOrRaw: Db | DatabaseSync = getDb()
+): Promise<User | null> {
   const email = normalizedEmail.trim().toLowerCase();
   if (!email) return null;
 
-  db.exec('BEGIN IMMEDIATE;');
+  const db = asDb(dbOrRaw);
+
+  const existing = await db.get<User>('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
+  if (existing) {
+    return existing;
+  }
+
+  const candidates = await db.all<InvitationRow>(
+    `
+      SELECT * FROM workspace_invitations
+      WHERE LOWER(email) = ? AND status = 'pending'
+      ORDER BY created_at DESC, rowid DESC
+    `,
+    [email]
+  );
+
+  const nowMs = Date.now();
+  let validInv: InvitationRow | null = null;
+  for (const cand of candidates) {
+    const expiresMs = Date.parse(cand.expires_at);
+    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+      await db.run("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?", [cand.id]);
+    } else if (!validInv) {
+      validInv = cand;
+    }
+  }
+
+  if (!validInv || !isInvitableRole(validInv.role)) {
+    return null;
+  }
+
+  const inv = validInv;
+  const now = new Date().toISOString();
+  const userId = `usr_${uuidv4().slice(0, 12)}`;
+  const username = await deriveUniqueUsername(email, db);
+  const displayName = deriveDisplayName(email);
+  const roles = JSON.stringify([inv.role]);
+
+  const batchStatements: DbBatchStatement[] = [
+    {
+      sql: `
+        INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
+        SELECT ?, ?, ?, ?, '', ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM workspace_invitations WHERE id = ? AND status = 'pending')
+      `,
+      params: [userId, username, displayName, email, roles, inv.workspace_id, now, now, inv.id]
+    },
+    ...acceptInvitationForUser(inv, userId, now)
+  ];
+
   try {
-    const existing = db
-      .prepare('SELECT * FROM users WHERE LOWER(email) = ?')
-      .get(email) as User | undefined;
-    if (existing) {
-      db.exec('COMMIT;');
-      return existing;
+    await db.batch(batchStatements);
+  } catch (err: any) {
+    const winner = await db.get<User>('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
+    if (winner) {
+      return winner;
     }
-
-    const candidates = db
-      .prepare(`
-        SELECT * FROM workspace_invitations
-        WHERE LOWER(email) = ? AND status = 'pending'
-        ORDER BY created_at DESC, rowid DESC
-      `)
-      .all(email) as unknown as InvitationRow[];
-
-    const nowMs = Date.now();
-    let validInv: InvitationRow | null = null;
-    for (const cand of candidates) {
-      const expiresMs = Date.parse(cand.expires_at);
-      if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
-        db.prepare("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?").run(cand.id);
-      } else if (!validInv) {
-        validInv = cand;
-      }
-    }
-
-    if (!validInv || !isInvitableRole(validInv.role)) {
-      db.exec('COMMIT;');
+    if (err instanceof Error && /FOREIGN KEY constraint failed/i.test(err.message)) {
       return null;
-    }
-
-    const inv = validInv;
-
-    const now = new Date().toISOString();
-    const userId = `usr_${uuidv4().slice(0, 12)}`;
-    const username = deriveUniqueUsername(email, db);
-    const displayName = deriveDisplayName(email);
-    const roles = JSON.stringify([inv.role]);
-
-    db.prepare(`
-      INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)
-    `).run(userId, username, displayName, email, roles, inv.workspace_id, now, now);
-
-    acceptInvitationForUser(db, inv, userId, now);
-
-    const createdUser = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as unknown as User;
-    db.exec('COMMIT;');
-    return createdUser;
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // ignore rollback failure
     }
     throw err;
   }
+
+  return (await db.get<User>('SELECT * FROM users WHERE id = ?', [userId])) ?? null;
 }
 
-export function acceptInvitationByToken(
+export async function acceptInvitationByToken(
   invitationToken: string,
   userId: string,
-  db: DatabaseSync = getDb()
-): { workspaceId: string } {
-  const inv = db
-    .prepare(`
+  dbOrRaw: Db | DatabaseSync = getDb()
+): Promise<{ workspaceId: string }> {
+  const db = asDb(dbOrRaw);
+  const inv = await db.get<InvitationRow>(
+    `
       SELECT * FROM workspace_invitations
       WHERE invitation_token = ? AND status = 'pending'
-    `)
-    .get(invitationToken.trim()) as InvitationRow | undefined;
+    `,
+    [invitationToken.trim()]
+  );
 
   if (!inv) {
     const err: any = new Error('Invalid or expired invitation token.');
@@ -310,22 +332,30 @@ export function acceptInvitationByToken(
   }
 
   if (new Date(inv.expires_at).getTime() < Date.now()) {
-    db.prepare("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?").run(inv.id);
+    await db.run("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?", [inv.id]);
     const err: any = new Error('This invitation token has expired.');
     err.statusCode = 400;
     throw err;
   }
 
   const now = new Date().toISOString();
-  db.exec('BEGIN IMMEDIATE;');
   try {
-    acceptInvitationForUser(db, inv, userId, now);
-    db.exec('COMMIT;');
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // ignore rollback failure
+    await db.batch([
+      {
+        sql: `
+          INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+          SELECT ?, ?, ?, ?, 'active', NULL
+          WHERE NOT EXISTS (SELECT 1 FROM workspace_invitations WHERE id = ? AND status = 'pending')
+        `,
+        params: [`wm_guard_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, inv.id]
+      },
+      ...acceptInvitationForUser(inv, userId, now)
+    ]);
+  } catch (err: any) {
+    if (err instanceof Error && /NOT NULL constraint failed/i.test(err.message)) {
+      const mapped: any = new Error('Invalid or expired invitation token.');
+      mapped.statusCode = 400;
+      throw mapped;
     }
     throw err;
   }

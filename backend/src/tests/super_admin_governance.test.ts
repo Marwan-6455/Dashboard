@@ -116,12 +116,11 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(overview.canManageSuperAdmins).toBe(true);
   });
 
-  it('allows Primary Owner to appoint 1st Super Admin with valid reauthentication', () => {
-    const result = AdminService.appointSuperAdmin({
+  it('allows Primary Owner to appoint 1st Super Admin with valid reauthentication', async () => {
+    const result = await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD,
       reason: 'Lead Studio Operations'
     });
 
@@ -141,42 +140,38 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(audit.target_id).toBe('usr_candidate1');
   });
 
-  it('prevents non-owners (e.g. standard member or super admin) from appointing Super Admins', () => {
+  it('prevents non-owners (e.g. standard member or super admin) from appointing Super Admins', async () => {
     // 1. Appoint 1st Super Admin
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
-      targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD
+      targetUserId: 'usr_candidate1'
     });
 
     // 2. Candidate 1 tries to appoint Candidate 2 -> Must be rejected
-    expect(() => {
+    await expect(
       AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: 'usr_candidate1',
-        targetUserId: 'usr_candidate2',
-        passwordConfirmation: 'StandardUserPassword#2026'
-      });
-    }).toThrow(/Access denied: Only the Primary Owner/i);
+        targetUserId: 'usr_candidate2'
+      })
+    ).rejects.toThrow(/Access denied: Only the Primary Owner/i);
   });
 
-  it('allows appointing exactly two Super Admins, reaching the strict 3-account limit', () => {
+  it('allows appointing exactly two Super Admins, reaching the strict 3-account limit', async () => {
     // Appoint 1st Super Admin
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD,
       reason: 'Operations Lead'
     });
 
     // Appoint 2nd Super Admin
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       targetUserId: 'usr_candidate2',
-      passwordConfirmation: OWNER_PASSWORD,
       reason: 'Engineering Lead'
     });
 
@@ -193,45 +188,40 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(totalAdmins).toBe(3);
   });
 
-  it('rejects attempting to appoint a 4th Super Admin at application level', () => {
+  it('rejects attempting to appoint a 4th Super Admin at application level', async () => {
     // Appoint 1 & 2
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
-      targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD
+      targetUserId: 'usr_candidate1'
     });
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
-      targetUserId: 'usr_candidate2',
-      passwordConfirmation: OWNER_PASSWORD
+      targetUserId: 'usr_candidate2'
     });
 
     // Attempting to appoint 3rd Super Admin (4th total account) must fail
-    expect(() => {
+    await expect(
       AdminService.appointSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: 'usr_owner',
-        targetUserId: 'usr_candidate3',
-        passwordConfirmation: OWNER_PASSWORD
-      });
-    }).toThrow(/Super Admin limit reached/i);
+        targetUserId: 'usr_candidate3'
+      })
+    ).rejects.toThrow(/Super Admin limit reached/i);
   });
 
-  it('database trigger rejects direct SQL bypass that would exceed 3 Super Admins/Owners', () => {
+  it('database trigger rejects direct SQL bypass that would exceed 3 Super Admins/Owners', async () => {
     // Fill the 2 Super Admin slots legitimately
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
-      targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD
+      targetUserId: 'usr_candidate1'
     });
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
-      targetUserId: 'usr_candidate2',
-      passwordConfirmation: OWNER_PASSWORD
+      targetUserId: 'usr_candidate2'
     });
 
     // Direct SQL update attempt to elevate a 4th account to super_admin
@@ -244,23 +234,21 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     }).toThrow(/Access control violation: Cannot exceed 3 accounts/i);
   });
 
-  it('allows Primary Owner to revoke Super Admin status and reinstate slot capacity', () => {
+  it('allows Primary Owner to revoke Super Admin status and reinstate slot capacity', async () => {
     // Appoint 1st
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
-      targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD
+      targetUserId: 'usr_candidate1'
     });
 
     expect(AdminService.getAdminOverview('ws_cindermarch', 'usr_owner').superAdminSlots.availableSlots).toBe(1);
 
     // Revoke
-    const revokeRes = AdminService.revokeSuperAdmin({
+    const revokeRes = await AdminService.revokeSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD,
       reason: 'Role rotation'
     });
     expect(revokeRes.success).toBe(true);
@@ -273,7 +261,7 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(member.role).toBe('team_member');
   });
 
-  it('protects the Primary Owner account from suspension, demotion, or revocation', () => {
+  it('protects the Primary Owner account from suspension, demotion, or revocation', async () => {
     // Attempt to suspend Primary Owner
     expect(() => {
       AdminService.suspendMember({
@@ -285,23 +273,21 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     }).toThrow(/Primary Owner.*cannot be suspended/i);
 
     // Attempt to revoke Primary Owner
-    expect(() => {
+    await expect(
       AdminService.revokeSuperAdmin({
         workspaceId: 'ws_cindermarch',
         actorId: 'usr_owner',
-        targetUserId: 'usr_owner',
-        passwordConfirmation: OWNER_PASSWORD
-      });
-    }).toThrow(/Primary Owner.*cannot be revoked/i);
+        targetUserId: 'usr_owner'
+      })
+    ).rejects.toThrow(/Primary Owner.*cannot be revoked/i);
   });
 
-  it('allows Super Admins to suspend a member with mandatory documented reason and terminates active sessions', () => {
+  it('allows Super Admins to suspend a member with mandatory documented reason and terminates active sessions', async () => {
     // 1. Appoint Super Admin
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
-      targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD
+      targetUserId: 'usr_candidate1'
     });
 
     // 2. Super Admin suspends usr_member
@@ -365,13 +351,12 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     }
   });
 
-  it('records comprehensive, immutable audit log entries for all administrative actions', () => {
+  it('records comprehensive, immutable audit log entries for all administrative actions', async () => {
     // Perform an administrative action to record audit event
-    AdminService.appointSuperAdmin({
+    await AdminService.appointSuperAdmin({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       targetUserId: 'usr_candidate1',
-      passwordConfirmation: OWNER_PASSWORD,
       reason: 'Audit trail verification promotion'
     });
 
@@ -387,5 +372,25 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       expect(ev.action).toBeDefined();
       expect(ev.created_at).toBeDefined();
     }
+  });
+
+  it('enforces the 2-slot Super Admin cap under concurrent Promise.all appointments', async () => {
+    const outcomes = await Promise.allSettled([
+      AdminService.appointSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate1' }),
+      AdminService.appointSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate2' }),
+      AdminService.appointSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate3' })
+    ]);
+
+    const fulfilled = outcomes.filter((o) => o.status === 'fulfilled');
+    const rejected = outcomes.filter((o) => o.status === 'rejected') as PromiseRejectedResult[];
+
+    expect(fulfilled.length).toBe(2);
+    expect(rejected.length).toBe(1);
+    expect(String(rejected[0].reason)).toMatch(/Super Admin limit reached/i);
+
+    const saRows = db
+      .prepare("SELECT user_id FROM workspace_members WHERE workspace_id = 'ws_cindermarch' AND role = 'super_admin'")
+      .all();
+    expect(saRows).toHaveLength(2);
   });
 });

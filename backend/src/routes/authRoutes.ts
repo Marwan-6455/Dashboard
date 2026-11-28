@@ -321,7 +321,7 @@ authRouter.get('/invitations/verify/:token', (req: Request, res: Response): void
 });
 
 // POST /api/auth/invitations/accept (for authenticated users joining a workspace)
-authRouter.post('/invitations/accept', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+authRouter.post('/invitations/accept', authMiddleware, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -335,7 +335,7 @@ authRouter.post('/invitations/accept', authMiddleware, (req: AuthenticatedReques
 
   const db = getDb();
   try {
-    const { workspaceId } = acceptInvitationByToken(invitationToken, req.user.id, db);
+    const { workspaceId } = await acceptInvitationByToken(invitationToken, req.user.id, db);
     const workspaces = getUserWorkspaces(req.user.id, db);
     const activeWorkspace = workspaces.find((w) => w.id === workspaceId) || null;
 

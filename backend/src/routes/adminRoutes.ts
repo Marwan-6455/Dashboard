@@ -153,7 +153,7 @@ adminRouter.get('/members', (req: AuthenticatedRequest, res: Response): void => 
 });
 
 // POST /api/admin/super-admins/appoint (Primary Owner only, capped at 2)
-adminRouter.post('/super-admins/appoint', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/super-admins/appoint', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const { targetUserId, reason } = req.body;
 
@@ -163,7 +163,7 @@ adminRouter.post('/super-admins/appoint', (req: AuthenticatedRequest, res: Respo
   }
 
   try {
-    const result = AdminService.appointSuperAdmin({
+    const result = await AdminService.appointSuperAdmin({
       workspaceId,
       actorId: req.user!.id,
       targetUserId,
@@ -179,7 +179,7 @@ adminRouter.post('/super-admins/appoint', (req: AuthenticatedRequest, res: Respo
 });
 
 // POST /api/admin/super-admins/revoke (Primary Owner only)
-adminRouter.post('/super-admins/revoke', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/super-admins/revoke', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const { targetUserId, reason } = req.body;
 
@@ -189,7 +189,7 @@ adminRouter.post('/super-admins/revoke', (req: AuthenticatedRequest, res: Respon
   }
 
   try {
-    const result = AdminService.revokeSuperAdmin({
+    const result = await AdminService.revokeSuperAdmin({
       workspaceId,
       actorId: req.user!.id,
       targetUserId,

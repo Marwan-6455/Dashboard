@@ -58,6 +58,11 @@ describe('Async Db Wrapper (SqliteDb & asDb)', () => {
     expect(Object.getPrototypeOf(rows[0])).toBe(Object.prototype);
   });
 
+  it('empty batch returns []', async () => {
+    const db = asDb(raw);
+    await expect(db.batch([])).resolves.toEqual([]);
+  });
+
   it('batch commits all statements on success', async () => {
     const db = asDb(raw);
 

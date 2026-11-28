@@ -1,9 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { DatabaseSync } from 'node:sqlite';
 import { app } from '../app.js';
 import { runMigrations } from '../db/migrations.js';
 import { setDbForTesting } from '../db/connection.js';
+import { asDb } from '../db/sqliteDb.js';
+import { acceptInvitationByToken, provisionInvitedUserByEmail } from '../services/invitationService.js';
+import * as activityService from '../services/activityService.js';
 import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 
 describe('First-Time Invited User Provisioning', () => {
@@ -36,6 +39,7 @@ describe('First-Time Invited User Provisioning', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     setDbForTesting(null);
     db.close();
   });
@@ -204,5 +208,89 @@ describe('First-Time Invited User Provisioning', () => {
     expect(res.status).toBe(403);
     const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_exp_only') as { status: string };
     expect(inv.status).toBe('expired');
+  });
+
+  it('concurrent Promise.all provisionInvitedUserByEmail calls create exactly one user, membership, and accepted invitation', async () => {
+    insertInvitation({ id: 'inv_direct_conc', email: 'directconc@cindermarch.studio', role: 'developer' });
+
+    const [u1, u2] = await Promise.all([
+      provisionInvitedUserByEmail('directconc@cindermarch.studio', db),
+      provisionInvitedUserByEmail('directconc@cindermarch.studio', db)
+    ]);
+
+    expect(u1).not.toBeNull();
+    expect(u2).not.toBeNull();
+    expect(u1!.id).toBe(u2!.id);
+
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM users WHERE LOWER(email) = 'directconc@cindermarch.studio'").get() as any).c
+    ).toBe(1);
+    expect(
+      (db.prepare('SELECT COUNT(*) AS c FROM workspace_members WHERE user_id = ?').get(u1!.id) as any).c
+    ).toBe(1);
+    expect(
+      (db.prepare("SELECT status FROM workspace_invitations WHERE id = 'inv_direct_conc'").get() as any).status
+    ).toBe('accepted');
+  });
+
+  it('returns null and creates no rows if invitation is revoked between read and batch', async () => {
+    insertInvitation({ id: 'inv_rev_race', email: 'revrace@cindermarch.studio', role: 'developer' });
+
+    const wrapped = asDb(db);
+    const origBatch = wrapped.batch.bind(wrapped);
+    vi.spyOn(wrapped, 'batch').mockImplementationOnce(async (stmts) => {
+      db.prepare("UPDATE workspace_invitations SET status = 'revoked' WHERE id = 'inv_rev_race'").run();
+      return origBatch(stmts);
+    });
+
+    const user = await provisionInvitedUserByEmail('revrace@cindermarch.studio', wrapped);
+    expect(user).toBeNull();
+    expect(
+      db.prepare("SELECT id FROM users WHERE LOWER(email) = 'revrace@cindermarch.studio'").get()
+    ).toBeUndefined();
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM workspace_members WHERE user_id != 'usr_owner'").get() as any).c
+    ).toBe(0);
+  });
+
+  it('rolls back user, membership, and invitation status if the last batch statement fails', async () => {
+    insertInvitation({ id: 'inv_last_fail', email: 'lastfail@cindermarch.studio', role: 'developer' });
+
+    vi.spyOn(activityService, 'buildActivityStatement').mockReturnValueOnce({
+      sql: 'INSERT INTO nonexistent_table (id) VALUES (?)',
+      params: ['x']
+    });
+
+    await expect(provisionInvitedUserByEmail('lastfail@cindermarch.studio', db)).rejects.toThrow(/no such table/i);
+
+    expect(
+      db.prepare("SELECT id FROM users WHERE LOWER(email) = 'lastfail@cindermarch.studio'").get()
+    ).toBeUndefined();
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM workspace_members WHERE user_id != 'usr_owner'").get() as any).c
+    ).toBe(0);
+    expect(
+      (db.prepare("SELECT status FROM workspace_invitations WHERE id = 'inv_last_fail'").get() as any).status
+    ).toBe('pending');
+  });
+
+  it('acceptInvitationByToken succeeds on a pending token and rejects an already-accepted token', async () => {
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
+      VALUES ('usr_existing', 'existing', 'Existing', 'existing@cindermarch.studio', '', '["developer"]', ?, ?)
+    `).run(now, now);
+
+    insertInvitation({ id: 'inv_tok_ok', email: 'existing@cindermarch.studio', role: 'reviewer' });
+
+    const res = await acceptInvitationByToken('tok_inv_tok_ok', 'usr_existing', db);
+    expect(res).toEqual({ workspaceId: 'ws_cindermarch' });
+
+    const mem = db.prepare('SELECT role, status FROM workspace_members WHERE user_id = ?').get('usr_existing') as any;
+    expect(mem).toEqual({ role: 'reviewer', status: 'active' });
+
+    await expect(acceptInvitationByToken('tok_inv_tok_ok', 'usr_existing', db)).rejects.toThrow(
+      /Invalid or expired invitation token/i
+    );
   });
 });

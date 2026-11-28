@@ -120,7 +120,7 @@ export async function authMiddleware(
 
     if (!user) {
       try {
-        user = provisionInvitedUserByEmail(email, db) ?? undefined;
+        user = (await provisionInvitedUserByEmail(email, db)) ?? undefined;
       } catch (provisionErr: any) {
         console.error(
           '[Auth] Invitation provisioning failed:',

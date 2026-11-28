@@ -1,5 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { INVITABLE_ROLES, isInvitableRole } from './invitationService.js';
 import { UserRole, AdminAuditEntry } from '../types/index.js';
 
@@ -41,6 +44,44 @@ export interface AdminOverview {
 }
 
 export class AdminService {
+  static buildAuditStatement(params: {
+    workspaceId: string;
+    actorId: string;
+    actorName: string;
+    action: string;
+    targetType: string;
+    targetId?: string | null;
+    targetName?: string | null;
+    details?: any;
+    reason?: string | null;
+    ipAddress?: string | null;
+  }): DbBatchStatement {
+    const id = `audit_${Date.now()}_${uuidv4().slice(0, 8)}`;
+    const now = new Date().toISOString();
+
+    return {
+      sql: `
+      INSERT INTO admin_audit_log (
+        id, workspace_id, actor_id, actor_name, action, target_type, target_id, target_name, details_json, reason, ip_address, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+      params: [
+        id,
+        params.workspaceId,
+        params.actorId,
+        params.actorName,
+        params.action,
+        params.targetType,
+        params.targetId || null,
+        params.targetName || null,
+        params.details ? JSON.stringify(params.details) : null,
+        params.reason || null,
+        params.ipAddress || null,
+        now
+      ]
+    };
+  }
+
   /**
    * Log an administrative audit record (immutable)
    */
@@ -57,27 +98,8 @@ export class AdminService {
     ipAddress?: string | null;
   }): void {
     const db = getDb();
-    const id = `audit_${Date.now()}_${uuidv4().slice(0, 8)}`;
-    const now = new Date().toISOString();
-
-    db.prepare(`
-      INSERT INTO admin_audit_log (
-        id, workspace_id, actor_id, actor_name, action, target_type, target_id, target_name, details_json, reason, ip_address, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      params.workspaceId,
-      params.actorId,
-      params.actorName,
-      params.action,
-      params.targetType,
-      params.targetId || null,
-      params.targetName || null,
-      params.details ? JSON.stringify(params.details) : null,
-      params.reason || null,
-      params.ipAddress || null,
-      now
-    );
+    const built = this.buildAuditStatement(params);
+    db.prepare(built.sql).run(...((built.params ?? []) as SQLInputValue[]));
   }
 
   /**
@@ -182,14 +204,15 @@ export class AdminService {
   /**
    * Appoint an account to Super Admin (Primary Owner only, strictly capped at 2)
    */
-  static appointSuperAdmin(params: {
+  static async appointSuperAdmin(params: {
     workspaceId: string;
     actorId: string;
     targetUserId: string;
     reason?: string;
-  }): { success: boolean; superAdmin: any } {
-    const db = getDb();
-    const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(params.workspaceId) as any;
+    db?: Db | DatabaseSync;
+  }): Promise<{ success: boolean; superAdmin: any }> {
+    const db = asDb(params.db ?? getDb());
+    const ws = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [params.workspaceId]);
     const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
 
     // 1. Verify Caller is Primary Owner
@@ -198,7 +221,7 @@ export class AdminService {
     }
 
     // 2. Load the Primary Owner's display name for the audit trail
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
     if (!actorUser) {
       throw new Error('Primary Owner account not found.');
     }
@@ -208,12 +231,15 @@ export class AdminService {
       throw new Error('The Primary Owner already holds top-level authority and cannot be appointed as a Super Admin.');
     }
 
-    const targetUser = db.prepare('SELECT id, username, display_name, email, roles FROM users WHERE id = ?').get(params.targetUserId) as any;
+    const targetUser = await db.get<any>('SELECT id, username, display_name, email, roles FROM users WHERE id = ?', [params.targetUserId]);
     if (!targetUser) {
       throw new Error(`Target user '${params.targetUserId}' not found.`);
     }
 
-    const member = db.prepare('SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(params.workspaceId, params.targetUserId) as any;
+    const member = await db.get<any>(
+      'SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?',
+      [params.workspaceId, params.targetUserId]
+    );
     if (!member) {
       throw new Error('Target user is not a member of this workspace.');
     }
@@ -222,86 +248,97 @@ export class AdminService {
       throw new Error(`${targetUser.display_name} is already appointed as a Super Admin.`);
     }
 
-    // 4. Transactionally verify Super Admin slot limit (< 2)
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      const currentSuperAdminsCount = (db.prepare(`
-        SELECT COUNT(*) as count 
-        FROM workspace_members 
-        WHERE workspace_id = ? AND role = 'super_admin' AND user_id != ?
-      `).get(params.workspaceId, primaryOwnerId) as any)?.count || 0;
+    const currentSuperAdminsCount =
+      (
+        await db.get<{ count: number }>(
+          `SELECT COUNT(*) as count FROM workspace_members WHERE workspace_id = ? AND role = 'super_admin' AND user_id != ?`,
+          [params.workspaceId, primaryOwnerId]
+        )
+      )?.count || 0;
 
-      if (currentSuperAdminsCount >= 2) {
-        throw new Error('Super Admin limit reached: Exactly two Super Admin accounts can be appointed alongside the Primary Owner (3 total). Revoke an existing Super Admin before appointing a new one.');
-      }
-
-      const now = new Date().toISOString();
-
-      // Update workspace_members
-      db.prepare(`
-        UPDATE workspace_members 
-        SET role = 'super_admin', status = 'active', is_suspended = 0 
-        WHERE workspace_id = ? AND user_id = ?
-      `).run(params.workspaceId, params.targetUserId);
-
-      // Update users roles JSON
-      let roles: string[] = [];
-      try {
-        roles = JSON.parse(targetUser.roles || '[]');
-      } catch {}
-      if (!roles.includes('super_admin')) roles.unshift('super_admin');
-      if (!roles.includes('admin')) roles.push('admin');
-
-      db.prepare('UPDATE users SET roles = ?, updated_at = ? WHERE id = ?').run(
-        JSON.stringify(roles),
-        now,
-        params.targetUserId
-      );
-
-      // Log Audit Event
-      this.logAudit({
-        workspaceId: params.workspaceId,
-        actorId: params.actorId,
-        actorName: actorUser.display_name,
-        action: 'super_admin_appointed',
-        targetType: 'user',
-        targetId: params.targetUserId,
-        targetName: targetUser.display_name,
-        details: { appointedSlot: currentSuperAdminsCount + 1, totalSuperAdmins: currentSuperAdminsCount + 1 },
-        reason: params.reason || 'Appointed to designated Super Admin role by Primary Owner.'
-      });
-
-      db.exec('COMMIT;');
-
-      return {
-        success: true,
-        superAdmin: {
-          id: targetUser.id,
-          username: targetUser.username,
-          displayName: targetUser.display_name,
-          email: targetUser.email,
-          appointedAt: now
-        }
-      };
-    } catch (err) {
-      try {
-        db.exec('ROLLBACK;');
-      } catch {}
-      throw err;
+    if (currentSuperAdminsCount >= 2) {
+      throw new Error('Super Admin limit reached: Exactly two Super Admin accounts can be appointed alongside the Primary Owner (3 total). Revoke an existing Super Admin before appointing a new one.');
     }
+
+    const now = new Date().toISOString();
+
+    let roles: string[] = [];
+    try {
+      roles = JSON.parse(targetUser.roles || '[]');
+    } catch {}
+    if (!roles.includes('super_admin')) roles.unshift('super_admin');
+    if (!roles.includes('admin')) roles.push('admin');
+
+    const auditStmt = this.buildAuditStatement({
+      workspaceId: params.workspaceId,
+      actorId: params.actorId,
+      actorName: actorUser.display_name,
+      action: 'super_admin_appointed',
+      targetType: 'user',
+      targetId: params.targetUserId,
+      targetName: targetUser.display_name,
+      details: { appointedSlot: currentSuperAdminsCount + 1, totalSuperAdmins: currentSuperAdminsCount + 1 },
+      reason: params.reason || 'Appointed to designated Super Admin role by Primary Owner.'
+    });
+
+    const results = await db.batch([
+      {
+        sql: `
+          UPDATE workspace_members
+          SET role = 'super_admin', status = 'active', is_suspended = 0
+          WHERE workspace_id = ? AND user_id = ?
+            AND (SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ? AND role = 'super_admin' AND user_id != ?) < 2
+        `,
+        params: [params.workspaceId, params.targetUserId, params.workspaceId, primaryOwnerId]
+      },
+      {
+        sql: `
+          UPDATE users SET roles = ?, updated_at = ?
+          WHERE id = ?
+            AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin')
+        `,
+        params: [JSON.stringify(roles), now, params.targetUserId, params.workspaceId, params.targetUserId]
+      },
+      {
+        sql: `
+          INSERT INTO admin_audit_log (
+            id, workspace_id, actor_id, actor_name, action, target_type, target_id, target_name, details_json, reason, ip_address, created_at
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin')
+        `,
+        params: [...(auditStmt.params ?? []), params.workspaceId, params.targetUserId]
+      }
+    ]);
+
+    if (results[0].changes !== 1) {
+      throw new Error('Super Admin limit reached: Exactly two Super Admin accounts can be appointed alongside the Primary Owner (3 total). Revoke an existing Super Admin before appointing a new one.');
+    }
+
+    return {
+      success: true,
+      superAdmin: {
+        id: targetUser.id,
+        username: targetUser.username,
+        displayName: targetUser.display_name,
+        email: targetUser.email,
+        appointedAt: now
+      }
+    };
   }
 
   /**
    * Revoke Super Admin access (Primary Owner only)
    */
-  static revokeSuperAdmin(params: {
+  static async revokeSuperAdmin(params: {
     workspaceId: string;
     actorId: string;
     targetUserId: string;
     reason?: string;
-  }): { success: boolean } {
-    const db = getDb();
-    const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(params.workspaceId) as any;
+    db?: Db | DatabaseSync;
+  }): Promise<{ success: boolean }> {
+    const db = asDb(params.db ?? getDb());
+    const ws = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [params.workspaceId]);
     const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
 
     // 1. Verify Caller is Primary Owner
@@ -310,7 +347,7 @@ export class AdminService {
     }
 
     // 2. Load the Primary Owner's display name for the audit trail
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
     if (!actorUser) {
       throw new Error('Primary Owner account not found.');
     }
@@ -320,54 +357,61 @@ export class AdminService {
       throw new Error('The Primary Owner account cannot be revoked or demoted.');
     }
 
-    const targetUser = db.prepare('SELECT id, display_name, roles FROM users WHERE id = ?').get(params.targetUserId) as any;
+    const targetUser = await db.get<any>('SELECT id, display_name, roles FROM users WHERE id = ?', [params.targetUserId]);
     if (!targetUser) {
       throw new Error('Target user not found.');
     }
 
     const now = new Date().toISOString();
 
-    db.exec('BEGIN IMMEDIATE;');
+    let roles: string[] = [];
     try {
-      db.prepare(`
-        UPDATE workspace_members 
-        SET role = 'team_member' 
-        WHERE workspace_id = ? AND user_id = ?
-      `).run(params.workspaceId, params.targetUserId);
+      roles = JSON.parse(targetUser.roles || '[]');
+    } catch {}
+    roles = roles.filter((r) => r !== 'super_admin' && r !== 'admin' && r !== 'owner');
+    if (!roles.includes('developer')) roles.push('developer');
 
-      // Clean roles JSON
-      let roles: string[] = [];
-      try {
-        roles = JSON.parse(targetUser.roles || '[]');
-      } catch {}
-      roles = roles.filter((r) => r !== 'super_admin' && r !== 'admin' && r !== 'owner');
-      if (!roles.includes('developer')) roles.push('developer');
+    const auditStmt = this.buildAuditStatement({
+      workspaceId: params.workspaceId,
+      actorId: params.actorId,
+      actorName: actorUser.display_name,
+      action: 'super_admin_revoked',
+      targetType: 'user',
+      targetId: params.targetUserId,
+      targetName: targetUser.display_name,
+      reason: params.reason || 'Super Admin privileges revoked by Primary Owner.'
+    });
 
-      db.prepare('UPDATE users SET roles = ?, updated_at = ? WHERE id = ?').run(
-        JSON.stringify(roles),
-        now,
-        params.targetUserId
-      );
+    await db.batch([
+      {
+        sql: `
+          UPDATE workspace_members
+          SET role = 'team_member'
+          WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin'
+        `,
+        params: [params.workspaceId, params.targetUserId]
+      },
+      {
+        sql: `
+          UPDATE users SET roles = ?, updated_at = ?
+          WHERE id = ?
+            AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'team_member')
+        `,
+        params: [JSON.stringify(roles), now, params.targetUserId, params.workspaceId, params.targetUserId]
+      },
+      {
+        sql: `
+          INSERT INTO admin_audit_log (
+            id, workspace_id, actor_id, actor_name, action, target_type, target_id, target_name, details_json, reason, ip_address, created_at
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'team_member')
+        `,
+        params: [...(auditStmt.params ?? []), params.workspaceId, params.targetUserId]
+      }
+    ]);
 
-      this.logAudit({
-        workspaceId: params.workspaceId,
-        actorId: params.actorId,
-        actorName: actorUser.display_name,
-        action: 'super_admin_revoked',
-        targetType: 'user',
-        targetId: params.targetUserId,
-        targetName: targetUser.display_name,
-        reason: params.reason || 'Super Admin privileges revoked by Primary Owner.'
-      });
-
-      db.exec('COMMIT;');
-      return { success: true };
-    } catch (err) {
-      try {
-        db.exec('ROLLBACK;');
-      } catch {}
-      throw err;
-    }
+    return { success: true };
   }
 
   /**

@@ -1,18 +1,45 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { DbBatchStatement } from '../db/db.js';
 import { ActivityEvent, ActivitySource } from '../types/index.js';
 
+export interface ActivityParams {
+  actorId?: string | null;
+  action: string;
+  relatedTaskId?: string | null;
+  previousValue?: string | null;
+  newValue?: string | null;
+  source?: ActivitySource;
+  metadata?: Record<string, any> | null;
+}
+
+export function buildActivityStatement(params: ActivityParams): DbBatchStatement {
+  const eventId = `act_${Date.now()}_${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const metadataJson = params.metadata ? JSON.stringify(params.metadata) : null;
+
+  return {
+    sql: `
+    INSERT INTO activity_events (id, actor_id, action, related_task_id, previous_value, new_value, source, metadata_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `,
+    params: [
+      eventId,
+      params.actorId || null,
+      params.action,
+      params.relatedTaskId || null,
+      params.previousValue ?? null,
+      params.newValue ?? null,
+      params.source || 'application',
+      metadataJson,
+      now
+    ]
+  };
+}
+
 export function recordActivity(
-  actorIdOrOptions: string | null | {
-    actorId?: string | null;
-    action: string;
-    relatedTaskId?: string | null;
-    previousValue?: string | null;
-    newValue?: string | null;
-    source?: ActivitySource;
-    metadata?: Record<string, any> | null;
-  },
+  actorIdOrOptions: string | null | ActivityParams,
   actionOrDb?: string | DatabaseSync,
   relatedTaskId?: string | null,
   previousValue: string | null = null,
@@ -50,16 +77,30 @@ export function recordActivity(
     db = dbPassed || getDb();
   }
 
-  const eventId = `act_${Date.now()}_${uuidv4().slice(0, 8)}`;
-  const now = new Date().toISOString();
-  const metadataJson = meta ? JSON.stringify(meta) : null;
+  const built = buildActivityStatement({
+    actorId,
+    action,
+    relatedTaskId: taskId,
+    previousValue: prevVal,
+    newValue: newVal,
+    source: src,
+    metadata: meta
+  });
 
-  const stmt = db.prepare(`
-    INSERT INTO activity_events (id, actor_id, action, related_task_id, previous_value, new_value, source, metadata_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  const stmt = db.prepare(built.sql);
+  stmt.run(...((built.params ?? []) as SQLInputValue[]));
 
-  stmt.run(eventId, actorId, action, taskId, prevVal, newVal, src, metadataJson, now);
+  const [eventId, , , , , , , metadataJson, now] = built.params as [
+    string,
+    string | null,
+    string,
+    string | null,
+    string | null,
+    string | null,
+    ActivitySource,
+    string | null,
+    string
+  ];
 
   return {
     id: eventId,
