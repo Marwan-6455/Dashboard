@@ -760,16 +760,3 @@ export interface MarketingItem {
   deliverables?: string | null;
   created_at: string;
 }
-
-export interface AIConversation {
-  id: string;
-  user_id: string;
-  workspace_id: string;
-  project_id?: string | null;
-  prompt: string;
-  response: string;
-  citations_json?: string | null;
-  drafted_actions_json?: string | null;
-  model_used: string;
-  created_at: string;
-}

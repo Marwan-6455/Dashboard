@@ -1289,6 +1289,27 @@ export function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  // Migration 014: Drop retired AI conversation storage
+  const m14 = stmt.get('014_drop_ai_conversations');
+  if (!m14) {
+    try {
+      console.log('[Migration 014] Dropping retired AI conversations table...');
+      db.exec(`
+        DROP INDEX IF EXISTS idx_ai_user;
+        DROP TABLE IF EXISTS ai_conversations;
+      `);
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '014_drop_ai_conversations',
+        new Date().toISOString()
+      );
+      console.log('Migration 014 (drop_ai_conversations) applied successfully.');
+    } catch (err) {
+      console.error('Error applying migration 014:', err);
+      throw err;
+    }
+  }
 }
 
 

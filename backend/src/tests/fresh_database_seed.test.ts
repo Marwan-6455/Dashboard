@@ -30,6 +30,11 @@ describe('Fresh database bootstrap', () => {
       .get(workspace!.owner_id) as { id: string } | undefined;
     expect(owner?.id).toBe(workspace!.owner_id);
 
+    const aiTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ai_conversations'")
+      .get() as { name: string } | undefined;
+    expect(aiTable).toBeUndefined();
+
     db.close();
   });
 });
