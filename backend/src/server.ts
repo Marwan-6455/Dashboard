@@ -11,7 +11,7 @@ import { startDeadlineStrikeWorker } from './services/strikeWorker.js';
 
 const PORT = process.env.PORT || 3001;
 
-function bootstrap() {
+async function bootstrap() {
   // Fail closed: access mode requires the team domain and AUD tag, and dev mode
   // must never run in production.
   assertAuthEnvironment();
@@ -21,10 +21,10 @@ function bootstrap() {
   runMigrations(db);
 
   console.log('[Database] Checking initial seed data...');
-  seedDatabase(db);
+  await seedDatabase(db);
 
   // Start background deadline evaluator worker
-  startDeadlineStrikeWorker(60000);
+  await startDeadlineStrikeWorker(60000);
 
   app.listen(PORT, () => {
     console.log(`====================================================`);
@@ -35,4 +35,4 @@ function bootstrap() {
   });
 }
 
-bootstrap();
+void bootstrap();

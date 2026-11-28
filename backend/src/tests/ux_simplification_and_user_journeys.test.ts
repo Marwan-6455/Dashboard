@@ -128,9 +128,9 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
   });
 
   // 3. A developer finds and updates an assigned task
-  it('Journey 3: A developer finds their assigned task and starts work (Backlog -> In Progress)', () => {
+  it('Journey 3: A developer finds their assigned task and starts work (Backlog -> In Progress)', async () => {
     // Manager creates task assigned to dev
-    const task = createTask(
+    const task = await createTask(
       {
         title: 'Train Carriage Door Audio Occlusion',
         description: 'Occlude exterior ambient wind when sliding carriage door shuts.',
@@ -145,24 +145,24 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     );
 
     // Developer queries "My Tasks"
-    const myTasks = getTasks({ myTasksUserId: devId }, db);
+    const myTasks = await getTasks({ myTasksUserId: devId }, db);
     expect(myTasks.length).toBe(1);
     expect(myTasks[0].id).toBe(task.id);
     expect(myTasks[0].status).toBe('Backlog');
 
     // Developer starts work by updating status to In Progress
-    const updated = updateTaskStatus(task.id, 'In Progress', devId, db);
+    const updated = await updateTaskStatus(task.id, 'In Progress', devId, db);
     expect(updated.status).toBe('In Progress');
 
     // Adds progress comment
-    addComment(task.id, devId, 'Started implementing low-pass filter curve in FMOD/Unity audio bus.', db);
-    const refreshed = getTaskById(task.id, db);
+    await addComment(task.id, devId, 'Started implementing low-pass filter curve in FMOD/Unity audio bus.', db);
+    const refreshed = await getTaskById(task.id, db);
     expect(refreshed.comments.length).toBe(1);
   });
 
   // 4. A developer satisfies criteria, links changeset/evidence, and submits for review
-  it('Journey 4: A developer satisfies criteria, links changeset/evidence, and submits for review', () => {
-    const task = createTask(
+  it('Journey 4: A developer satisfies criteria, links changeset/evidence, and submits for review', async () => {
+    const task = await createTask(
       {
         title: 'Player Flashlight Shadow Stencil',
         description: 'Implement stencil buffer masking for volumetric flashlight shadows.',
@@ -181,11 +181,11 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     // Toggle acceptance criteria
     const crit1 = task.acceptance_criteria[0];
     const crit2 = task.acceptance_criteria[1];
-    toggleAcceptanceCriterion(crit1.id, true, devId, db);
-    toggleAcceptanceCriterion(crit2.id, true, devId, db);
+    await toggleAcceptanceCriterion(crit1.id, true, devId, db);
+    await toggleAcceptanceCriterion(crit2.id, true, devId, db);
 
     // Link UVCS changeset
-    recordChangeset(
+    await recordChangeset(
       {
         changesetId: 'CS-10492',
         repositoryId: 'Terminal6-Main@cindermarch',
@@ -199,7 +199,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     );
 
     // Attach evidence
-    createEvidence(
+    await createEvidence(
       {
         taskId: task.id,
         originalFilename: 'shadow_stencil_test.png',
@@ -215,7 +215,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     );
 
     // Submit for peer review
-    const review = createReviewRequest(
+    const review = await createReviewRequest(
       { taskId: task.id, developerId: devId, reviewerId: revId },
       devId,
       db
@@ -223,13 +223,13 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     expect(review.decision).toBe('Pending');
 
     // Move task to Ready for Review
-    const updated = updateTaskStatus(task.id, 'Ready for Review', devId, db);
+    const updated = await updateTaskStatus(task.id, 'Ready for Review', devId, db);
     expect(updated.status).toBe('Ready for Review');
   });
 
   // 5. A manager creates and assigns a task quickly
-  it('Journey 5: A manager creates and assigns a task quickly with essential fields', () => {
-    const task = createTask(
+  it('Journey 5: A manager creates and assigns a task quickly with essential fields', async () => {
+    const task = await createTask(
       {
         title: 'Eclipsed Ability Tree UI Polish',
         description: 'Refine skill tree connection glow curves and gamepad node navigation.',
@@ -253,7 +253,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
   // 6. An administrator invites a member, approves them, and assigns team
   it('Journey 6: An administrator invites a member, approves them, and assigns team', async () => {
     // 1. Admin generates invite
-    const invRes = AdminService.createInvitation({
+    const invRes = await AdminService.createInvitation({
       workspaceId: 'ws_cindermarch',
       email: 'artist_lead@cindermarch.internal',
       role: 'developer',
@@ -322,7 +322,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     expect(app2.success).toBe(true);
 
     // Check slots
-    const overview = AdminService.getAdminOverview('ws_cindermarch', ownerId);
+    const overview = await AdminService.getAdminOverview('ws_cindermarch', ownerId);
     expect(overview.superAdminSlots.used).toBe(2);
     expect(overview.superAdminSlots.available).toBe(0);
 
@@ -345,15 +345,15 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     });
     expect(rev.success).toBe(true);
 
-    const overviewAfter = AdminService.getAdminOverview('ws_cindermarch', ownerId);
+    const overviewAfter = await AdminService.getAdminOverview('ws_cindermarch', ownerId);
     expect(overviewAfter.superAdminSlots.used).toBe(1);
     expect(overviewAfter.superAdminSlots.available).toBe(1);
   });
 
   // 8. A user understands an approaching deadline and strike warnings
-  it('Journey 8: User strike status clearly shows active strikes and threshold', () => {
-    const activeStrikes = calculateActiveStrikes('ws_cindermarch', devId, db);
-    const policy = getStrikePolicy('ws_cindermarch', db);
+  it('Journey 8: User strike status clearly shows active strikes and threshold', async () => {
+    const activeStrikes = await calculateActiveStrikes('ws_cindermarch', devId, db);
+    const policy = await getStrikePolicy('ws_cindermarch', db);
     const warningLevel = getWarningLevel(activeStrikes, policy.strike_threshold);
     const remainingStrikes = Math.max(0, policy.strike_threshold - activeStrikes);
 
@@ -402,8 +402,8 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
   });
 
   // 11. A reviewer approves or requests changes
-  it('Journey 11: Reviewer evaluates submitted task and approves, advancing status to Ready to Integrate', () => {
-    const task = createTask(
+  it('Journey 11: Reviewer evaluates submitted task and approves, advancing status to Ready to Integrate', async () => {
+    const task = await createTask(
       {
         title: 'Train Emergency Brake System Physics',
         description: 'Implement brake line pneumatic pressure decay when emergency valve triggers.',
@@ -416,14 +416,14 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
       db
     );
 
-    const review = createReviewRequest(
+    const review = await createReviewRequest(
       { taskId: task.id, developerId: devId, reviewerId: revId },
       devId,
       db
     );
 
     // Reviewer submits decision: Approved
-    const decision = submitReviewDecision(
+    const decision = await submitReviewDecision(
       review.id,
       {
         decision: 'Approved',
@@ -440,7 +440,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     expect(decision.decision).toBe('Approved');
 
     // Task advances to Ready to Integrate
-    const refreshed = getTaskById(task.id, db);
+    const refreshed = await getTaskById(task.id, db);
     expect(refreshed.status).toBe('Ready to Integrate');
   });
 });

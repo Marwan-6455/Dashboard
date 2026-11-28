@@ -153,7 +153,7 @@ export function getTasks(
   return stmt.all(...params);
 }
 
-export function getTaskById(taskId: string, db = getDb()): any {
+export async function getTaskById(taskId: string, db = getDb()): Promise<any> {
   const stmt = db.prepare(`
     SELECT 
       t.*,
@@ -260,12 +260,12 @@ export function getTaskById(taskId: string, db = getDb()): any {
   task.blocks = depByStmt.all(taskId);
 
   // Evaluate gates
-  task.completion_gate_status = evaluateCompletionGates(taskId, db);
+  task.completion_gate_status = await evaluateCompletionGates(taskId, db);
 
   return task;
 }
 
-export function createTask(
+export async function createTask(
   data: {
     title: string;
     description: string;
@@ -285,8 +285,8 @@ export function createTask(
   },
   creatorId: string,
   db = getDb()
-): any {
-  const auth = TaskAuthService.verifyCanCreateTask(creatorId, data, db);
+): Promise<any> {
+  const auth = await TaskAuthService.verifyCanCreateTask(creatorId, data, db);
   if (!auth.allowed) {
     const err: any = new Error(auth.error);
     err.statusCode = auth.statusCode || 403;
@@ -294,7 +294,7 @@ export function createTask(
   }
 
   const projectId = data.projectId || 'terminal-6';
-  const id = generateTaskId(projectId, db);
+  const id = await generateTaskId(projectId, db);
   const now = new Date().toISOString();
 
   let workspaceId = data.workspaceId || null;
@@ -356,7 +356,7 @@ export function createTask(
     }
   }
 
-  recordActivity(
+  await recordActivity(
     creatorId,
     'task_created',
     id,
@@ -369,11 +369,11 @@ export function createTask(
 
   // Schedule persistent deadline reminders if deadline provided
   if (data.deadline) {
-    scheduleTaskReminders(id, data.deadline, workspaceId, db);
+    await scheduleTaskReminders(id, data.deadline, workspaceId, db);
   }
 
   if (data.ownerId && data.ownerId !== creatorId) {
-    createNotification(
+    await createNotification(
       data.ownerId,
       'task_assigned',
       'New Task Assigned',
@@ -383,10 +383,10 @@ export function createTask(
     );
   }
 
-  return getTaskById(id, db);
+  return await getTaskById(id, db);
 }
 
-export function updateTask(
+export async function updateTask(
   taskId: string,
   updates: Partial<{
     title: string;
@@ -416,15 +416,15 @@ export function updateTask(
   }>,
   actorId: string,
   db = getDb()
-): any {
-  const existing = getTaskById(taskId, db);
+): Promise<any> {
+  const existing = await getTaskById(taskId, db);
   if (!existing) {
     const err: any = new Error(`Task ${taskId} not found.`);
     err.statusCode = 404;
     throw err;
   }
 
-  const auth = TaskAuthService.verifyCanEditTask(actorId, existing, updates, db);
+  const auth = await TaskAuthService.verifyCanEditTask(actorId, existing, updates, db);
   if (!auth.allowed) {
     const err: any = new Error(auth.error);
     err.statusCode = auth.statusCode || 403;
@@ -502,19 +502,19 @@ export function updateTask(
 
   // Check changed fields and record activity & notifications
   if (updates.priority && updates.priority !== existing.priority) {
-    recordActivity(actorId, 'priority_changed', taskId, existing.priority, updates.priority, 'application', null, db);
+    await recordActivity(actorId, 'priority_changed', taskId, existing.priority, updates.priority, 'application', null, db);
   }
 
   // Handle deadline change & persistent reminder recalculation
   if (updates.deadline !== undefined && updates.deadline !== existing.deadline) {
-    recordActivity(actorId, 'deadline_changed', taskId, existing.deadline, updates.deadline, 'application', null, db);
-    scheduleTaskReminders(taskId, updates.deadline, existing.workspace_id, db);
+    await recordActivity(actorId, 'deadline_changed', taskId, existing.deadline, updates.deadline, 'application', null, db);
+    await scheduleTaskReminders(taskId, updates.deadline, existing.workspace_id, db);
   }
 
   if (updates.ownerId !== undefined && updates.ownerId !== existing.owner_id) {
-    recordActivity(actorId, 'task_assigned', taskId, existing.owner_id, updates.ownerId, 'application', null, db);
+    await recordActivity(actorId, 'task_assigned', taskId, existing.owner_id, updates.ownerId, 'application', null, db);
     if (updates.ownerId && updates.ownerId !== actorId) {
-      createNotification(
+      await createNotification(
         updates.ownerId,
         'task_assigned',
         'Task Assigned to You',
@@ -525,16 +525,16 @@ export function updateTask(
     }
   }
 
-  return getTaskById(taskId, db);
+  return await getTaskById(taskId, db);
 }
 
-export function updateTaskStatus(
+export async function updateTaskStatus(
   taskId: string,
   newStatus: TaskStatus,
   actorId: string,
   db = getDb()
-): any {
-  const existing = getTaskById(taskId, db);
+): Promise<any> {
+  const existing = await getTaskById(taskId, db);
   if (!existing) {
     throw new Error(`Task ${taskId} not found.`);
   }
@@ -544,7 +544,7 @@ export function updateTaskStatus(
   }
 
   // Developer assignment verification: developers can only change status of tasks assigned to them (or tasks they review)
-  const perms = TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
+  const perms = await TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
   if (perms.isDeveloper && existing.owner_id !== actorId && existing.reviewer_id !== actorId) {
     const err: any = new Error('Access denied: You are only permitted to update the status of tasks assigned to you.');
     err.statusCode = 403;
@@ -555,7 +555,7 @@ export function updateTaskStatus(
 
   // COMPLETION GATE VALIDATION
   if (newStatus === 'Verified Complete') {
-    const gateStatus = evaluateCompletionGates(taskId, db);
+    const gateStatus = await evaluateCompletionGates(taskId, db);
     if (!gateStatus.passed) {
       const errorMsg = `Task ${taskId} cannot be marked Verified Complete. Unmet verification gates:\n` +
         gateStatus.reasons.map((r, i) => `${i + 1}. ${r}`).join('\n');
@@ -578,14 +578,14 @@ export function updateTaskStatus(
 
   // If reopened, record special activity
   if (existing.status === 'Verified Complete' && newStatus !== 'Verified Complete') {
-    recordActivity(actorId, 'task_reopened', taskId, existing.status, newStatus, 'application', null, db);
+    await recordActivity(actorId, 'task_reopened', taskId, existing.status, newStatus, 'application', null, db);
   } else if (newStatus === 'Verified Complete') {
     // Cancel obsolete reminders upon verified completion
-    cancelTaskReminders(taskId, db);
+    await cancelTaskReminders(taskId, db);
 
-    recordActivity(actorId, 'task_verified_complete', taskId, existing.status, newStatus, 'application', { completionGatesPassed: true }, db);
+    await recordActivity(actorId, 'task_verified_complete', taskId, existing.status, newStatus, 'application', { completionGatesPassed: true }, db);
     if (existing.creator_id && existing.creator_id !== actorId) {
-      createNotification(
+      await createNotification(
         existing.creator_id,
         'task_completed',
         'Task Verified Complete',
@@ -595,19 +595,19 @@ export function updateTaskStatus(
       );
     }
   } else if (newStatus === 'Blocked') {
-    recordActivity(actorId, 'status_changed', taskId, existing.status, newStatus, 'application', null, db);
+    await recordActivity(actorId, 'status_changed', taskId, existing.status, newStatus, 'application', null, db);
   } else {
-    recordActivity(actorId, 'status_changed', taskId, existing.status, newStatus, 'application', null, db);
+    await recordActivity(actorId, 'status_changed', taskId, existing.status, newStatus, 'application', null, db);
   }
 
-  return getTaskById(taskId, db);
+  return await getTaskById(taskId, db);
 }
 
-export function addAcceptanceCriterion(taskId: string, title: string, actorId?: string, db = getDb()): any {
+export async function addAcceptanceCriterion(taskId: string, title: string, actorId?: string, db = getDb()): Promise<any> {
   if (actorId) {
-    const existing = getTaskById(taskId, db);
+    const existing = await getTaskById(taskId, db);
     if (existing) {
-      const perms = TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
+      const perms = await TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
       if (perms.isDeveloper) {
         const err: any = new Error('Access denied: Developers are not permitted to edit task definitions or acceptance criteria.');
         err.statusCode = 403;
@@ -626,12 +626,12 @@ export function addAcceptanceCriterion(taskId: string, title: string, actorId?: 
   return { id, task_id: taskId, title: title.trim(), is_satisfied: 0, created_at: now };
 }
 
-export function toggleAcceptanceCriterion(
+export async function toggleAcceptanceCriterion(
   criterionId: string,
   isSatisfied: boolean,
   actorId: string,
   db = getDb()
-): any {
+): Promise<any> {
   const now = new Date().toISOString();
   const stmt = db.prepare(`
     UPDATE task_acceptance_criteria
@@ -644,7 +644,7 @@ export function toggleAcceptanceCriterion(
   const row = getStmt.get(criterionId) as any;
 
   if (row) {
-    recordActivity(
+    await recordActivity(
       actorId,
       'acceptance_criteria_updated',
       row.task_id,
@@ -659,7 +659,7 @@ export function toggleAcceptanceCriterion(
   return row;
 }
 
-export function addComment(taskId: string, userId: string, content: string, db = getDb()): any {
+export async function addComment(taskId: string, userId: string, content: string, db = getDb()): Promise<any> {
   const id = `comm_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
   const stmt = db.prepare(`
@@ -676,11 +676,11 @@ export function addComment(taskId: string, userId: string, content: string, db =
   `);
   const comment = getStmt.get(id);
 
-  recordActivity(userId, 'comment_added', taskId, null, null, 'application', { commentId: id }, db);
+  await recordActivity(userId, 'comment_added', taskId, null, null, 'application', { commentId: id }, db);
 
   const task = db.prepare('SELECT owner_id, title FROM tasks WHERE id = ?').get(taskId) as { owner_id: string | null; title: string } | undefined;
   if (task && task.owner_id && task.owner_id !== userId) {
-    createNotification(
+    await createNotification(
       task.owner_id,
       'comment_added',
       'New Comment on Task',
@@ -696,22 +696,22 @@ export function addComment(taskId: string, userId: string, content: string, db =
 /**
  * Delete a task (Authorized administrators and permitted team managers only)
  */
-export function deleteTask(taskId: string, actorId: string, db = getDb()): { success: boolean } {
-  const existing = getTaskById(taskId, db);
+export async function deleteTask(taskId: string, actorId: string, db = getDb()): Promise<{ success: boolean }> {
+  const existing = await getTaskById(taskId, db);
   if (!existing) {
     const err: any = new Error(`Task ${taskId} not found.`);
     err.statusCode = 404;
     throw err;
   }
 
-  const auth = TaskAuthService.verifyCanDeleteTask(actorId, existing, db);
+  const auth = await TaskAuthService.verifyCanDeleteTask(actorId, existing, db);
   if (!auth.allowed) {
     const err: any = new Error(auth.error);
     err.statusCode = auth.statusCode || 403;
     throw err;
   }
 
-  cancelTaskReminders(taskId, db);
+  await cancelTaskReminders(taskId, db);
 
   db.prepare('DELETE FROM task_comments WHERE task_id = ?').run(taskId);
   db.prepare('DELETE FROM task_acceptance_criteria WHERE task_id = ?').run(taskId);
@@ -719,7 +719,7 @@ export function deleteTask(taskId: string, actorId: string, db = getDb()): { suc
   db.prepare('DELETE FROM task_changesets WHERE task_id = ?').run(taskId);
   db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId);
 
-  recordActivity(actorId, 'task_deleted', taskId, existing.title, null, 'application', null, db);
+  await recordActivity(actorId, 'task_deleted', taskId, existing.title, null, 'application', null, db);
 
   return { success: true };
 }
@@ -727,14 +727,14 @@ export function deleteTask(taskId: string, actorId: string, db = getDb()): { suc
 /**
  * Request a deadline extension (Permitted for assigned developers without directly altering deadline)
  */
-export function requestDeadlineExtension(
+export async function requestDeadlineExtension(
   taskId: string,
   actorId: string,
   requestedDeadline: string,
   reason: string,
   db = getDb()
-): { success: boolean; message: string } {
-  const existing = getTaskById(taskId, db);
+): Promise<{ success: boolean; message: string }> {
+  const existing = await getTaskById(taskId, db);
   if (!existing) {
     const err: any = new Error(`Task ${taskId} not found.`);
     err.statusCode = 404;
@@ -743,9 +743,9 @@ export function requestDeadlineExtension(
 
   const formattedDate = new Date(requestedDeadline).toLocaleDateString();
   const content = `📅 [DEADLINE EXTENSION REQUESTED] Proposed deadline: ${formattedDate}. Reason: ${reason.trim()}`;
-  addComment(taskId, actorId, content, db);
+  await addComment(taskId, actorId, content, db);
 
-  recordActivity(
+  await recordActivity(
     actorId,
     'deadline_extension_requested',
     taskId,
@@ -757,7 +757,7 @@ export function requestDeadlineExtension(
   );
 
   if (existing.creator_id && existing.creator_id !== actorId) {
-    createNotification(
+    await createNotification(
       existing.creator_id,
       'deadline_warning',
       'Deadline Extension Requested',
@@ -776,7 +776,7 @@ export function requestDeadlineExtension(
 /**
  * Request a new task assignment (Permitted for developers to request work from their Team Manager)
  */
-export function requestNewTask(
+export async function requestNewTask(
   actorId: string,
   data: {
     title: string;
@@ -786,11 +786,11 @@ export function requestNewTask(
     reason?: string | null;
   },
   db = getDb()
-): { success: boolean; message: string } {
+): Promise<{ success: boolean; message: string }> {
   const user = db.prepare('SELECT display_name FROM users WHERE id = ?').get(actorId) as any;
   const userName = user?.display_name || 'Developer';
 
-  recordActivity(
+  await recordActivity(
     actorId,
     'task_assignment_requested',
     null,
@@ -804,7 +804,7 @@ export function requestNewTask(
   if (data.teamId) {
     const team = db.prepare('SELECT manager_id, name FROM teams WHERE id = ?').get(data.teamId) as any;
     if (team?.manager_id) {
-      createNotification(
+      await createNotification(
         team.manager_id,
         'task_assigned',
         'New Task Assignment Request',

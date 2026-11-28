@@ -1,14 +1,15 @@
 import { Router, Response } from 'express';
 import { BuildReleaseService } from '../services/buildReleaseService.js';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const buildReleaseRouter = Router();
 
 // Builds
-buildReleaseRouter.get('/builds', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+buildReleaseRouter.get('/builds', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId, status } = req.query;
-    const builds = BuildReleaseService.getBuilds({
+    const builds = await BuildReleaseService.getBuilds({
       projectId: projectId as string,
       status: status as string
     });
@@ -16,9 +17,9 @@ buildReleaseRouter.get('/builds', authMiddleware, (req: AuthenticatedRequest, re
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
-buildReleaseRouter.post('/builds', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+buildReleaseRouter.post('/builds', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const {
       project_id,
@@ -42,7 +43,7 @@ buildReleaseRouter.post('/builds', authMiddleware, (req: AuthenticatedRequest, r
     }
 
     const id = `bld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const build = BuildReleaseService.registerBuild({
+    const build = await BuildReleaseService.registerBuild({
       id,
       project_id,
       build_number,
@@ -65,20 +66,20 @@ buildReleaseRouter.post('/builds', authMiddleware, (req: AuthenticatedRequest, r
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Releases
-buildReleaseRouter.get('/releases', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+buildReleaseRouter.get('/releases', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId } = req.query;
-    const releases = BuildReleaseService.getReleases(projectId as string);
+    const releases = await BuildReleaseService.getReleases(projectId as string);
     res.json({ releases });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
-buildReleaseRouter.post('/releases', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+buildReleaseRouter.post('/releases', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { project_id, name, version, build_id, status, checklist_json, target_date, released_at, notes } = req.body;
     if (!project_id || !name || !version) {
@@ -87,7 +88,7 @@ buildReleaseRouter.post('/releases', authMiddleware, (req: AuthenticatedRequest,
     }
 
     const id = `rel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const release = BuildReleaseService.createRelease({
+    const release = await BuildReleaseService.createRelease({
       id,
       project_id,
       name,
@@ -105,19 +106,19 @@ buildReleaseRouter.post('/releases', authMiddleware, (req: AuthenticatedRequest,
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Release readiness checklist evaluation
-buildReleaseRouter.get('/releases/readiness/evaluate', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+buildReleaseRouter.get('/releases/readiness/evaluate', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId, buildId } = req.query;
     if (!projectId) {
       res.status(400).json({ error: 'projectId query parameter is required.' });
       return;
     }
-    const readiness = BuildReleaseService.evaluateReleaseReadiness(projectId as string, buildId as string);
+    const readiness = await BuildReleaseService.evaluateReleaseReadiness(projectId as string, buildId as string);
     res.json(readiness);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));

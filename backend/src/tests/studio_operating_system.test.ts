@@ -13,15 +13,15 @@ import { BuildReleaseService } from '../services/buildReleaseService.js';
 import { SearchService } from '../services/searchService.js';
 
 describe('Cindermarch Studio Operating System Platform Services', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     const db = getDb();
     runMigrations(db);
-    seedDatabase(db);
+    await seedDatabase(db);
   });
 
   describe('ProjectService & Explainable Health', () => {
-    it('retrieves active seeded projects Terminal 6 and Eclipsed', () => {
-      const projects = ProjectService.getAllProjects();
+    it('retrieves active seeded projects Terminal 6 and Eclipsed', async () => {
+      const projects = await ProjectService.getAllProjects();
       expect(projects.length).toBeGreaterThanOrEqual(2);
       const t6 = projects.find(p => p.id === 'terminal-6');
       const ecl = projects.find(p => p.id === 'eclipsed');
@@ -33,35 +33,35 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       expect(bnl).toBeUndefined();
     });
 
-    it('calculates explainable project health based on actual data', () => {
-      const health = ProjectService.calculateProjectHealth('terminal-6');
+    it('calculates explainable project health based on actual data', async () => {
+      const health = await ProjectService.calculateProjectHealth('terminal-6');
       expect(health).toHaveProperty('health');
       expect(health).toHaveProperty('score');
       expect(health.reasons.length).toBeGreaterThan(0);
       expect(health.metrics).toBeDefined();
     });
 
-    it('manages milestones and sprints for projects', () => {
-      const milestones = ProjectService.getMilestones('terminal-6');
+    it('manages milestones and sprints for projects', async () => {
+      const milestones = await ProjectService.getMilestones('terminal-6');
       expect(milestones.length).toBeGreaterThanOrEqual(2);
 
-      const sprints = ProjectService.getSprints('terminal-6');
+      const sprints = await ProjectService.getSprints('terminal-6');
       expect(sprints.length).toBeGreaterThanOrEqual(1);
     });
   });
 
   describe('BugService & QA Verification Gate', () => {
-    it('retrieves seeded QA bugs and provides triage summaries', () => {
-      const bugs = BugService.getBugs({ projectId: 'terminal-6' });
+    it('retrieves seeded QA bugs and provides triage summaries', async () => {
+      const bugs = await BugService.getBugs({ projectId: 'terminal-6' });
       expect(bugs.length).toBeGreaterThanOrEqual(2);
 
-      const summary = BugService.getTriageSummary('terminal-6');
+      const summary = await BugService.getTriageSummary('terminal-6');
       expect(summary.total).toBeGreaterThanOrEqual(2);
       expect(summary.open).toBeGreaterThanOrEqual(1);
     });
 
-    it('enforces QA verification: tester verifies a bug fix with notes', () => {
-      const bug = BugService.createBug({
+    it('enforces QA verification: tester verifies a bug fix with notes', async () => {
+      const bug = await BugService.createBug({
         id: `BUG-TEST-${Date.now()}`,
         project_id: 'terminal-6',
         title: 'Player footstep reverb cut on stairwell',
@@ -74,14 +74,14 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       expect(bug.status).toBe('Fixed');
 
       // QA tester verifies
-      const verified = BugService.verifyBug(bug.id, 'usr_yehia', true, 'Retested in build v0.8.2. Reverb curve verified.');
+      const verified = await BugService.verifyBug(bug.id, 'usr_yehia', true, 'Retested in build v0.8.2. Reverb curve verified.');
       expect(verified?.status).toBe('Verified');
       expect(verified?.verified_by).toBe('usr_yehia');
       expect(verified?.resolution).toContain('Verified by QA');
     });
 
-    it('reopens bug when QA retest fails', () => {
-      const bug = BugService.createBug({
+    it('reopens bug when QA retest fails', async () => {
+      const bug = await BugService.createBug({
         id: `BUG-FAIL-${Date.now()}`,
         project_id: 'terminal-6',
         title: 'Collision glitch in station ticket booth',
@@ -92,15 +92,15 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
         status: 'Fixed'
       });
 
-      const reopened = BugService.verifyBug(bug.id, 'usr_lead', false, 'Issue reproduces when jumping while crouching');
+      const reopened = await BugService.verifyBug(bug.id, 'usr_lead', false, 'Issue reproduces when jumping while crouching');
       expect(reopened?.status).toBe('Reopened');
       expect(reopened?.resolution).toContain('QA Verification Failed');
     });
   });
 
   describe('Asset Vault & Creative Workflows', () => {
-    it('supports 3D model and Sound assets with metadata', () => {
-      const assets = AssetService.getAssets({ projectId: 'terminal-6' });
+    it('supports 3D model and Sound assets with metadata', async () => {
+      const assets = await AssetService.getAssets({ projectId: 'terminal-6' });
       expect(assets.length).toBeGreaterThanOrEqual(2);
 
       const clock = assets.find(a => a.category === '3d_model');
@@ -111,8 +111,8 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       expect(sfx).toBeDefined();
     });
 
-    it('updates asset status and pipeline stage', () => {
-      const newAsset = AssetService.createAsset({
+    it('updates asset status and pipeline stage', async () => {
+      const newAsset = await AssetService.createAsset({
         id: `ast_test_${Date.now()}`,
         project_id: 'blue-note-lounge',
         name: 'Brass Ashtray',
@@ -122,18 +122,18 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
         status: 'Proposed'
       });
 
-      const updated = AssetService.updateAssetStatus(newAsset.id, 'In Progress', 'Blockout');
+      const updated = await AssetService.updateAssetStatus(newAsset.id, 'In Progress', 'Blockout');
       expect(updated?.status).toBe('In Progress');
       expect(updated?.pipeline_stage).toBe('Blockout');
     });
   });
 
   describe('Story Bible & Canon Approval', () => {
-    it('manages lore entries and approves to canon', () => {
-      const stories = StoryService.getStoryEntries({ projectId: 'terminal-6' });
+    it('manages lore entries and approves to canon', async () => {
+      const stories = await StoryService.getStoryEntries({ projectId: 'terminal-6' });
       expect(stories.length).toBeGreaterThanOrEqual(1);
 
-      const entry = StoryService.createStoryEntry({
+      const entry = await StoryService.createStoryEntry({
         id: `st_test_${Date.now()}`,
         project_id: 'terminal-6',
         category: 'location',
@@ -144,22 +144,22 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       });
       expect(entry.status).toBe('Draft');
 
-      const approved = StoryService.approveStoryEntry(entry.id, 'usr_lead');
+      const approved = await StoryService.approveStoryEntry(entry.id, 'usr_lead');
       expect(approved?.status).toBe('Canon Approved');
     });
   });
 
   describe('Wiki, Decisions, Standups & Releases', () => {
-    it('creates and versions studio wiki documents', () => {
-      const docs = WikiService.getDocuments({ projectId: 'terminal-6' });
+    it('creates and versions studio wiki documents', async () => {
+      const docs = await WikiService.getDocuments({ projectId: 'terminal-6' });
       expect(docs.length).toBeGreaterThanOrEqual(1);
 
-      const updated = WikiService.updateDocument(docs[0].id, { title: 'Updated Arch Guide' }, 'usr_lead');
+      const updated = await WikiService.updateDocument(docs[0].id, { title: 'Updated Arch Guide' }, 'usr_lead');
       expect(updated?.version).toBeGreaterThan(1);
     });
 
-    it('creates decisions and handles superseding', () => {
-      const dec1 = DecisionService.createDecision({
+    it('creates decisions and handles superseding', async () => {
+      const dec1 = await DecisionService.createDecision({
         id: `ADR-TEST-1-${Date.now()}`,
         workspace_id: 'ws_cindermarch',
         title: 'Test Audio Architecture 1',
@@ -171,7 +171,7 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
         author_id: 'usr_lead'
       });
 
-      const dec2 = DecisionService.createDecision({
+      const dec2 = await DecisionService.createDecision({
         id: `ADR-TEST-2-${Date.now()}`,
         workspace_id: 'ws_cindermarch',
         title: 'Test Audio Architecture 2',
@@ -183,26 +183,26 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
         author_id: 'usr_lead'
       });
 
-      DecisionService.supersedeDecision(dec1.id, dec2.id, 'usr_lead');
-      const oldDec = DecisionService.getDecisionById(dec1.id);
+      await DecisionService.supersedeDecision(dec1.id, dec2.id, 'usr_lead');
+      const oldDec = await DecisionService.getDecisionById(dec1.id);
       expect(oldDec?.status).toBe('Superseded');
       expect(oldDec?.superseded_by_id).toBe(dec2.id);
     });
 
-    it('evaluates release readiness checklist', () => {
-      const readiness = BuildReleaseService.evaluateReleaseReadiness('terminal-6');
+    it('evaluates release readiness checklist', async () => {
+      const readiness = await BuildReleaseService.evaluateReleaseReadiness('terminal-6');
       expect(readiness).toHaveProperty('ready');
       expect(readiness).toHaveProperty('checklist');
       expect(readiness.checklist).toHaveProperty('testsPassed');
       expect(readiness.checklist).toHaveProperty('noCriticalBugs');
     });
 
-    it('submits, updates, and retrieves daily standups without duplicates', () => {
+    it('submits, updates, and retrieves daily standups without duplicates', async () => {
       const today = new Date().toISOString().slice(0, 10);
       const testId = `std_test_${Date.now()}`;
       
       // First submission
-      const s1 = StandupMeetingService.submitStandup({
+      const s1 = await StandupMeetingService.submitStandup({
         id: testId,
         workspace_id: 'ws_cindermarch',
         team_id: 'team_engine',
@@ -214,7 +214,7 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       expect(s1.completed_yesterday).toBe('Initial work finished');
 
       // Update same standup ID
-      const s2 = StandupMeetingService.submitStandup({
+      const s2 = await StandupMeetingService.submitStandup({
         id: testId,
         workspace_id: 'ws_cindermarch',
         team_id: 'team_engine',
@@ -233,9 +233,9 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       getDb().prepare('DELETE FROM standups WHERE id = ?').run(testId);
     });
 
-    it('creates and filters team meetings with agendas and action items', () => {
+    it('creates and filters team meetings with agendas and action items', async () => {
       const testMeetingId = `mtg_test_${Date.now()}`;
-      const meeting = StandupMeetingService.createMeeting({
+      const meeting = await StandupMeetingService.createMeeting({
         id: testMeetingId,
         workspace_id: 'ws_cindermarch',
         project_id: 'terminal-6',
@@ -250,16 +250,16 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       });
       expect(meeting.title).toBe('Occlusion Culling & Portal Sync');
 
-      const filtered = StandupMeetingService.getMeetings({ projectId: 'terminal-6' });
+      const filtered = await StandupMeetingService.getMeetings({ projectId: 'terminal-6' });
       expect(filtered.some(m => m.id === testMeetingId)).toBe(true);
 
       // Clean up
       getDb().prepare('DELETE FROM meetings WHERE id = ?').run(testMeetingId);
     });
 
-    it('creates and retrieves sprint retrospectives with 3 pillars', () => {
+    it('creates and retrieves sprint retrospectives with 3 pillars', async () => {
       const testRetroId = `retro_test_${Date.now()}`;
-      const retro = StandupMeetingService.createRetrospective({
+      const retro = await StandupMeetingService.createRetrospective({
         id: testRetroId,
         workspace_id: 'ws_cindermarch',
         project_id: 'terminal-6',
@@ -274,7 +274,7 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
       expect(retro.title).toBe('Sprint 14 Retrospective');
       expect(retro.what_went_well).toContain('Portal depth pass');
 
-      const allRetros = StandupMeetingService.getRetrospectives({ workspaceId: 'ws_cindermarch' });
+      const allRetros = await StandupMeetingService.getRetrospectives({ workspaceId: 'ws_cindermarch' });
       expect(allRetros.some(r => r.id === testRetroId)).toBe(true);
 
       // Clean up
@@ -283,8 +283,8 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
   });
 
   describe('Unified Search Service', () => {
-    it('performs unified cross-entity search', () => {
-      const results = SearchService.search('Platform', 'ws_cindermarch');
+    it('performs unified cross-entity search', async () => {
+      const results = await SearchService.search('Platform', 'ws_cindermarch');
       expect(results.length).toBeGreaterThan(0);
       expect(results.some(r => r.type === 'bug' || r.type === 'asset' || r.type === 'story' || r.type === 'task')).toBe(true);
     });

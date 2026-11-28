@@ -2,15 +2,16 @@ import { Router, Response } from 'express';
 import { z } from 'zod';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { createReviewRequest, getReviewById, getReviews, submitReviewDecision } from '../services/reviewService.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const reviewRouter = Router();
 
 reviewRouter.use(authMiddleware);
 
-reviewRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
+reviewRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { taskId, decision, reviewerId, developerId } = req.query;
 
-  const reviews = getReviews({
+  const reviews = await getReviews({
     taskId: taskId as string,
     decision: decision as string,
     reviewerId: reviewerId as string,
@@ -18,16 +19,16 @@ reviewRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
   });
 
   res.json({ reviews });
-});
+}));
 
-reviewRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
-  const review = getReviewById(req.params.id);
+reviewRouter.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const review = await getReviewById(req.params.id);
   if (!review) {
     res.status(404).json({ error: `Review ${req.params.id} not found.` });
     return;
   }
   res.json({ review });
-});
+}));
 
 const createReviewSchema = z.object({
   taskId: z.string().min(1, 'Task ID is required'),
@@ -42,7 +43,7 @@ const createReviewSchema = z.object({
   })).optional()
 });
 
-reviewRouter.post('/', (req: AuthenticatedRequest, res: Response): void => {
+reviewRouter.post('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const parseResult = createReviewSchema.safeParse(req.body);
   if (!parseResult.success) {
     res.status(400).json({ error: parseResult.error.errors[0].message });
@@ -50,12 +51,12 @@ reviewRouter.post('/', (req: AuthenticatedRequest, res: Response): void => {
   }
 
   try {
-    const review = createReviewRequest(parseResult.data, req.user!.id);
+    const review = await createReviewRequest(parseResult.data, req.user!.id);
     res.status(201).json({ review });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 const decisionSchema = z.object({
   decision: z.enum(['Approved', 'Changes Requested', 'Rejected']),
@@ -69,7 +70,7 @@ const decisionSchema = z.object({
   })).optional()
 });
 
-reviewRouter.post('/:id/decision', (req: AuthenticatedRequest, res: Response): void => {
+reviewRouter.post('/:id/decision', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const parseResult = decisionSchema.safeParse(req.body);
   if (!parseResult.success) {
     res.status(400).json({ error: parseResult.error.errors[0].message });
@@ -77,10 +78,10 @@ reviewRouter.post('/:id/decision', (req: AuthenticatedRequest, res: Response): v
   }
 
   try {
-    const review = submitReviewDecision(req.params.id, parseResult.data, req.user!.id);
+    const review = await submitReviewDecision(req.params.id, parseResult.data, req.user!.id);
     res.json({ review });
   } catch (err: any) {
     const statusCode = err.statusCode || 400;
     res.status(statusCode).json({ error: err.message });
   }
-});
+}));

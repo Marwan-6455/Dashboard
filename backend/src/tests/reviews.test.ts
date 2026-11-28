@@ -32,8 +32,8 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
     `).run(now, now);
   });
 
-  it('rejects assigning developer to review their own work on request creation', () => {
-    expect(() => {
+  it('rejects assigning developer to review their own work on request creation', async () => {
+    await expect(
       createReviewRequest(
         {
           taskId: 'T6-ENG-201',
@@ -42,13 +42,13 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
         },
         'usr_yehia',
         db
-      );
-    }).toThrow(/Self-review violation/);
+      )
+    ).rejects.toThrow(/Self-review violation/);
   });
 
-  it('rejects developer submitting an approval decision on their own work', () => {
+  it('rejects developer submitting an approval decision on their own work', async () => {
     // Legitimate review created with Engine Lead as reviewer
-    const review = createReviewRequest(
+    const review = await createReviewRequest(
       {
         taskId: 'T6-ENG-201',
         developerId: 'usr_yehia',
@@ -59,7 +59,7 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
     );
 
     // Now Yehia tries to approve their own work
-    expect(() => {
+    await expect(
       submitReviewDecision(
         review.id,
         {
@@ -68,12 +68,12 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
         },
         'usr_yehia', // Self-approval!
         db
-      );
-    }).toThrow(/Self-approval rejected/);
+      )
+    ).rejects.toThrow(/Self-approval rejected/);
   });
 
-  it('allows authorized non-owner reviewer to approve review and updates task status', () => {
-    const review = createReviewRequest(
+  it('allows authorized non-owner reviewer to approve review and updates task status', async () => {
+    const review = await createReviewRequest(
       {
         taskId: 'T6-ENG-201',
         developerId: 'usr_yehia',
@@ -83,7 +83,7 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
       db
     );
 
-    const approved = submitReviewDecision(
+    const approved = await submitReviewDecision(
       review.id,
       {
         decision: 'Approved',
@@ -101,8 +101,8 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
     expect(task.status).toBe('Ready to Integrate');
   });
 
-  it('requires findings or required fixes when Changes Requested', () => {
-    const review = createReviewRequest(
+  it('requires findings or required fixes when Changes Requested', async () => {
+    const review = await createReviewRequest(
       {
         taskId: 'T6-ENG-201',
         developerId: 'usr_yehia',
@@ -112,7 +112,7 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
       db
     );
 
-    expect(() => {
+    await expect(
       submitReviewDecision(
         review.id,
         {
@@ -121,7 +121,7 @@ describe('Peer Review Workflow & Self-Approval Prevention', () => {
         },
         'usr_lead',
         db
-      );
-    }).toThrow(/mandatory when requesting changes/);
+      )
+    ).rejects.toThrow(/mandatory when requesting changes/);
   });
 });

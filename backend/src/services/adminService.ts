@@ -429,12 +429,12 @@ export class AdminService {
    * Suspend a member's access (Primary Owner or Super Admin)
    * Primary Owner CANNOT be suspended.
    */
-  static suspendMember(params: {
+  static async suspendMember(params: {
     workspaceId: string;
     actorId: string;
     targetUserId: string;
     reason: string;
-  }): { success: boolean } {
+  }): Promise<{ success: boolean }> {
     if (!params.reason || !params.reason.trim()) {
       throw new Error('A documented reason is required to suspend a member.');
     }
@@ -467,7 +467,7 @@ export class AdminService {
     // Access is enforced on every request by the workspace membership checks in
     // authMiddleware, so suspension takes effect immediately without sessions.
 
-    this.logAudit({
+    await this.logAudit({
       workspaceId: params.workspaceId,
       actorId: params.actorId,
       actorName: actorUser?.display_name || 'Admin',
@@ -484,12 +484,12 @@ export class AdminService {
   /**
    * Reinstate a suspended member (Primary Owner or Super Admin)
    */
-  static reinstateMember(params: {
+  static async reinstateMember(params: {
     workspaceId: string;
     actorId: string;
     targetUserId: string;
     reason: string;
-  }): { success: boolean } {
+  }): Promise<{ success: boolean }> {
     if (!params.reason || !params.reason.trim()) {
       throw new Error('A documented reason is required to reinstate a suspended member.');
     }
@@ -515,7 +515,7 @@ export class AdminService {
       WHERE workspace_id = ? AND user_id = ?
     `).run(now, params.actorId, params.reason.trim(), params.workspaceId, params.targetUserId);
 
-    this.logAudit({
+    await this.logAudit({
       workspaceId: params.workspaceId,
       actorId: params.actorId,
       actorName: actorUser?.display_name || 'Admin',
@@ -532,13 +532,13 @@ export class AdminService {
   /**
    * Reassign a member's incomplete tasks to a new owner
    */
-  static reassignTasks(params: {
+  static async reassignTasks(params: {
     workspaceId: string;
     actorId: string;
     fromUserId: string;
     toUserId: string;
     reason?: string;
-  }): { success: boolean; reassignedCount: number } {
+  }): Promise<{ success: boolean; reassignedCount: number }> {
     const db = getDb();
     const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
     const fromUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.fromUserId) as any;
@@ -559,7 +559,7 @@ export class AdminService {
 
     const count = Number(info.changes);
 
-    this.logAudit({
+    await this.logAudit({
       workspaceId: params.workspaceId,
       actorId: params.actorId,
       actorName: actorUser?.display_name || 'Admin',
@@ -577,14 +577,14 @@ export class AdminService {
   /**
    * Create workspace invitation
    */
-  static createInvitation(params: {
+  static async createInvitation(params: {
     workspaceId: string;
     email: string;
     role?: string;
     teamId?: string | null;
     actorId?: string;
     actorName?: string;
-  }): {
+  }): Promise<{
     id: string;
     workspaceId: string;
     email: string;
@@ -593,7 +593,7 @@ export class AdminService {
     invitationToken: string;
     expiresAt: string;
     inviteUrl: string;
-  } {
+  }> {
     const db = getDb();
     const role = params.role || 'developer';
     if (!isInvitableRole(role)) {
@@ -613,7 +613,7 @@ export class AdminService {
       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
     `).run(id, params.workspaceId, email, invitationToken, role, params.teamId || null, actorId, now, expiresAt);
 
-    this.logAudit({
+    await this.logAudit({
       workspaceId: params.workspaceId,
       actorId,
       actorName,
@@ -640,12 +640,12 @@ export class AdminService {
   /**
    * Change member permitted role (Team Manager / Developer / Team Member / Reviewer)
    */
-  static changeMemberRole(params: {
+  static async changeMemberRole(params: {
     workspaceId: string;
     actorId: string;
     targetUserId: string;
     newRole: UserRole;
-  }): { success: boolean; previousRole: string; newRole: string } {
+  }): Promise<{ success: boolean; previousRole: string; newRole: string }> {
     const db = getDb();
     const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(params.workspaceId) as any;
     const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
@@ -703,7 +703,7 @@ export class AdminService {
     );
 
     // 7. Audit log with previous and new role values
-    this.logAudit({
+    await this.logAudit({
       workspaceId: params.workspaceId,
       actorId: params.actorId,
       actorName: actorUser?.display_name || 'Admin',
@@ -721,13 +721,13 @@ export class AdminService {
   /**
    * Approve a pending workspace registration
    */
-  static approveMembership(params: {
+  static async approveMembership(params: {
     workspaceId: string;
     actorId: string;
     userId: string;
     role?: UserRole;
     teamId?: string;
-  }): { success: boolean } {
+  }): Promise<{ success: boolean }> {
     const db = getDb();
     const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
     const targetUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.userId) as any;
@@ -751,7 +751,7 @@ export class AdminService {
       `).run(`tm_${uuidv4().slice(0, 8)}`, params.teamId, params.userId, now);
     }
 
-    this.logAudit({
+    await this.logAudit({
       workspaceId: params.workspaceId,
       actorId: params.actorId,
       actorName: actorUser?.display_name || 'Admin',
@@ -768,12 +768,12 @@ export class AdminService {
   /**
    * Reject a pending workspace registration
    */
-  static rejectMembership(params: {
+  static async rejectMembership(params: {
     workspaceId: string;
     actorId: string;
     userId: string;
     reason?: string;
-  }): { success: boolean } {
+  }): Promise<{ success: boolean }> {
     const db = getDb();
     const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
     const targetUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.userId) as any;
@@ -784,7 +784,7 @@ export class AdminService {
       WHERE workspace_id = ? AND user_id = ?
     `).run(params.workspaceId, params.userId);
 
-    this.logAudit({
+    await this.logAudit({
       workspaceId: params.workspaceId,
       actorId: params.actorId,
       actorName: actorUser?.display_name || 'Admin',

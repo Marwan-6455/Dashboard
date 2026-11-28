@@ -14,20 +14,22 @@ export function startDeadlineStrikeWorker(intervalMs = 60000, workspaceId = 'ws_
   console.log(`[StrikeWorker] Starting deadline strike evaluator (interval: ${intervalMs / 1000}s, workspace: ${workspaceId})...`);
 
   // Run initial check immediately
-  try {
-    const db = getDb();
-    const issued = evaluateOverdueDeadlines(workspaceId, db);
-    if (issued.length > 0) {
-      console.log(`[StrikeWorker] Initial run issued ${issued.length} strike(s).`);
-    }
-  } catch (err: any) {
-    console.error('[StrikeWorker] Error during initial evaluation:', err.message);
-  }
-
-  workerInterval = setInterval(() => {
+  void (async () => {
     try {
       const db = getDb();
-      const issued = evaluateOverdueDeadlines(workspaceId, db);
+      const issued = await evaluateOverdueDeadlines(workspaceId, db);
+      if (issued.length > 0) {
+        console.log(`[StrikeWorker] Initial run issued ${issued.length} strike(s).`);
+      }
+    } catch (err: any) {
+      console.error('[StrikeWorker] Error during initial evaluation:', err.message);
+    }
+  })();
+
+  workerInterval = setInterval(async () => {
+    try {
+      const db = getDb();
+      const issued = await evaluateOverdueDeadlines(workspaceId, db);
       if (issued.length > 0) {
         console.log(`[StrikeWorker] Periodic check issued ${issued.length} strike(s).`);
       }

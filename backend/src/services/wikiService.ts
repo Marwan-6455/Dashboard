@@ -55,7 +55,7 @@ export class WikiService {
     return row || null;
   }
 
-  static createDocument(data: Omit<Document, 'created_at' | 'updated_at'>): Document {
+  static async createDocument(data: Omit<Document, 'created_at' | 'updated_at'>): Promise<Document> {
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -81,13 +81,13 @@ export class WikiService {
       now
     );
 
-    return this.getDocumentById(data.id)!;
+    return (await this.getDocumentById(data.id))!;
   }
 
-  static updateDocument(id: string, updates: Partial<Document>, editorId?: string): Document | null {
+  static async updateDocument(id: string, updates: Partial<Document>, editorId?: string): Promise<Document | null> {
     const db = getDb();
     const now = new Date().toISOString();
-    const existing = this.getDocumentById(id);
+    const existing = await this.getDocumentById(id);
     if (!existing) return null;
 
     db.prepare(`
@@ -112,7 +112,7 @@ export class WikiService {
       id
     );
 
-    return this.getDocumentById(id);
+    return await this.getDocumentById(id);
   }
 
   static deleteDocument(id: string): boolean {

@@ -6,13 +6,14 @@ import {
   markNotificationAsRead,
   markAllNotificationsAsRead
 } from '../services/notificationService.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const notificationRouter = Router();
 
 notificationRouter.use(authMiddleware);
 
 // GET /api/notifications
-notificationRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
+notificationRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
@@ -20,39 +21,39 @@ notificationRouter.get('/', (req: AuthenticatedRequest, res: Response): void => 
 
   const unreadOnly = req.query.unreadOnly === 'true';
   const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 30;
-  const notifications = getUserNotifications(req.user.id, unreadOnly, limit);
-  const unreadCount = getUnreadNotificationCount(req.user.id);
+  const notifications = await getUserNotifications(req.user.id, unreadOnly, limit);
+  const unreadCount = await getUnreadNotificationCount(req.user.id);
 
   res.json({
     notifications,
     unreadCount
   });
-});
+}));
 
 // PATCH /api/notifications/:id/read
-notificationRouter.patch('/:id/read', (req: AuthenticatedRequest, res: Response): void => {
+notificationRouter.patch('/:id/read', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
 
-  const updated = markNotificationAsRead(req.params.id, req.user.id);
+  const updated = await markNotificationAsRead(req.params.id, req.user.id);
   if (!updated) {
     res.status(404).json({ error: 'Notification not found or unauthorized' });
     return;
   }
 
-  const unreadCount = getUnreadNotificationCount(req.user.id);
+  const unreadCount = await getUnreadNotificationCount(req.user.id);
   res.json({ success: true, unreadCount });
-});
+}));
 
 // POST /api/notifications/read-all
-notificationRouter.post('/read-all', (req: AuthenticatedRequest, res: Response): void => {
+notificationRouter.post('/read-all', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
 
-  const updatedCount = markAllNotificationsAsRead(req.user.id);
+  const updatedCount = await markAllNotificationsAsRead(req.user.id);
   res.json({ success: true, updatedCount, unreadCount: 0 });
-});
+}));

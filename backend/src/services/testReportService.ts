@@ -3,7 +3,7 @@ import { getDb } from '../db/connection.js';
 import { BuildResult, ReportSource, ReportVerificationState, TestReport, TestResult } from '../types/index.js';
 import { recordActivity } from './activityService.js';
 
-export function createTestReport(
+export async function createTestReport(
   data: {
     taskId?: string | null;
     repositoryId?: string;
@@ -24,7 +24,7 @@ export function createTestReport(
   },
   creatorId?: string | null,
   db = getDb()
-): TestReport {
+): Promise<TestReport> {
   const id = `rpt_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
   const repoId = data.repositoryId || 'Terminal6-Main@cindermarch';
@@ -68,7 +68,7 @@ export function createTestReport(
     now
   );
 
-  recordActivity(
+  await recordActivity(
     creatorId || null,
     'test_report_submitted',
     data.taskId || null,

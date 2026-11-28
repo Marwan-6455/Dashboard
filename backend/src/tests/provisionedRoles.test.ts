@@ -70,7 +70,7 @@ describe('Provisioned User Role Alignment with TaskAuthService.getPermissions', 
       const user = await provisionInvitedUserByEmail(email, db);
       expect(user).not.toBeNull();
 
-      const perms = TaskAuthService.getPermissions(user!.id, 'ws_cindermarch', db);
+      const perms = await TaskAuthService.getPermissions(user!.id, 'ws_cindermarch', db);
       expect(perms.isApexOwner).toBe(isApexOwner);
       expect(perms.isSuperAdmin).toBe(isSuperAdmin);
       expect(perms.isTeamManager).toBe(isTeamManager);

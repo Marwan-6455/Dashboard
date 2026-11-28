@@ -55,13 +55,13 @@ export function getStrikePolicy(workspaceId = 'ws_cindermarch', db = getDb()): S
 /**
  * Update strike policy (Admin only, audited)
  */
-export function updateStrikePolicy(
+export async function updateStrikePolicy(
   workspaceId: string,
   updates: Partial<StrikePolicy>,
   adminId: string,
   db = getDb()
-): StrikePolicy {
-  const current = getStrikePolicy(workspaceId, db);
+): Promise<StrikePolicy> {
+  const current = await getStrikePolicy(workspaceId, db);
   const updated: StrikePolicy = {
     ...current,
     ...updates,
@@ -78,7 +78,7 @@ export function updateStrikePolicy(
     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
   `).run(JSON.stringify(updated), now);
 
-  recordActivity({
+  await recordActivity({
     actorId: adminId,
     action: 'strike_policy_updated',
     previousValue: JSON.stringify(current),
@@ -122,14 +122,14 @@ export function getWarningLevel(activeStrikes: number, threshold = 5): WarningLe
 /**
  * Send threshold warning if not already sent for this strike level
  */
-export function sendThresholdNotification(
+export async function sendThresholdNotification(
   workspaceId: string,
   userId: string,
   thresholdLevel: number,
   strikeId: string,
   policy: StrikePolicy,
   db = getDb()
-): void {
+): Promise<void> {
   // Deduplicate: check if notification was already sent for this threshold level & strike
   const existing = db.prepare(`
     SELECT id FROM strike_threshold_notifications
@@ -163,7 +163,7 @@ export function sendThresholdNotification(
     message = policy.warning_templates?.suspended || 'Your workspace access is suspended.';
   }
 
-  createNotification({
+  await createNotification({
     userId,
     type: 'overdue_warning',
     title,
@@ -181,14 +181,14 @@ export function sendThresholdNotification(
 /**
  * Automatically suspend member from private workspace
  */
-export function suspendMember(
+export async function suspendMember(
   workspaceId: string,
   userId: string,
   reason: string,
   db = getDb()
-): WorkspaceSuspension {
+): Promise<WorkspaceSuspension> {
   const now = new Date().toISOString();
-  const activeStrikes = calculateActiveStrikes(workspaceId, userId, db);
+  const activeStrikes = await calculateActiveStrikes(workspaceId, userId, db);
 
   // 1. Update workspace membership
   db.prepare(`
@@ -219,7 +219,7 @@ export function suspendMember(
   `).run(suspensionId, workspaceId, userId, activeStrikes, reason, now);
 
   // 5. Activity log
-  recordActivity({
+  await recordActivity({
     actorId: userId,
     action: 'member_suspended',
     previousValue: 'active',
@@ -234,7 +234,7 @@ export function suspendMember(
   }, db);
 
   // 6. In-App notification
-  createNotification({
+  await createNotification({
     userId,
     type: 'overdue_warning',
     title: 'WORKSPACE SUSPENDED — Access Terminated',
@@ -256,12 +256,12 @@ export function suspendMember(
 /**
  * Re-evaluate overdue deadlines across all tasks in a workspace and issue qualifying strikes
  */
-export function evaluateOverdueDeadlines(
+export async function evaluateOverdueDeadlines(
   workspaceId = 'ws_cindermarch',
   db = getDb(),
   referenceTime = new Date()
-): Strike[] {
-  const policy = getStrikePolicy(workspaceId, db);
+): Promise<Strike[]> {
+  const policy = await getStrikePolicy(workspaceId, db);
   const nowMs = referenceTime.getTime();
   const gracePeriodMs = policy.grace_period_hours * 60 * 60 * 1000;
 
@@ -372,7 +372,7 @@ export function evaluateOverdueDeadlines(
       newlyIssued.push(createdStrike);
 
       // Record activity
-      recordActivity({
+      await recordActivity({
         actorId: t.owner_id,
         action: 'strike_issued',
         relatedTaskId: t.id,
@@ -386,14 +386,14 @@ export function evaluateOverdueDeadlines(
       }, db);
 
       // Compute updated active strikes
-      const currentActive = calculateActiveStrikes(workspaceId, t.owner_id, db);
+      const currentActive = await calculateActiveStrikes(workspaceId, t.owner_id, db);
 
       // Send threshold notifications (1..4)
-      sendThresholdNotification(workspaceId, t.owner_id, currentActive, strikeId, policy, db);
+      await sendThresholdNotification(workspaceId, t.owner_id, currentActive, strikeId, policy, db);
 
       // Automatic suspension check: 5 qualifying strikes
       if (currentActive >= policy.strike_threshold) {
-        suspendMember(
+        await suspendMember(
           workspaceId,
           t.owner_id,
           `Automatic suspension: reached ${currentActive} active strikes (threshold: ${policy.strike_threshold}) under Cindermarch deadline policy.`,
@@ -412,13 +412,13 @@ export function evaluateOverdueDeadlines(
 /**
  * Record workspace entry and handle in-app-only warnings
  */
-export function recordWorkspaceEntry(
+export async function recordWorkspaceEntry(
   workspaceId: string,
   userId: string,
   sessionId: string,
   db = getDb(),
   clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173'
-): {
+): Promise<{
   activeStrikes: number;
   maxThreshold: number;
   remainingStrikes: number;
@@ -428,12 +428,12 @@ export function recordWorkspaceEntry(
   strikes: any[];
   notificationStatus: 'delivered' | 'skipped';
   message: string;
-} {
-  const policy = getStrikePolicy(workspaceId, db);
+}> {
+  const policy = await getStrikePolicy(workspaceId, db);
   const now = new Date().toISOString();
 
   // Authoritative strike count directly from backend
-  const activeStrikes = calculateActiveStrikes(workspaceId, userId, db);
+  const activeStrikes = await calculateActiveStrikes(workspaceId, userId, db);
   const warningLevel = getWarningLevel(activeStrikes, policy.strike_threshold);
   const remainingStrikes = Math.max(0, policy.strike_threshold - activeStrikes);
 
@@ -536,12 +536,12 @@ export function recordWorkspaceEntry(
 /**
  * Reverse an incorrectly issued strike (Admin only, requires reason, recalculates active strikes)
  */
-export function reverseStrike(
+export async function reverseStrike(
   strikeId: string,
   adminId: string,
   reversalReason: string,
   db = getDb()
-): { strike: Strike; activeStrikes: number } {
+): Promise<{ strike: Strike; activeStrikes: number }> {
   if (!reversalReason || !reversalReason.trim()) {
     throw new Error('A documented reason is required to reverse a strike.');
   }
@@ -563,10 +563,10 @@ export function reverseStrike(
   `).run(adminId, now, reversalReason.trim(), now, strikeId);
 
   // Recompute active strikes
-  const activeStrikes = calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
+  const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
 
   // Record activity
-  recordActivity({
+  await recordActivity({
     actorId: adminId,
     action: 'strike_reversed',
     relatedTaskId: strike.task_id,
@@ -588,12 +588,12 @@ export function reverseStrike(
 /**
  * Excuse a missed deadline / strike (Admin only, requires reason)
  */
-export function excuseStrike(
+export async function excuseStrike(
   strikeId: string,
   adminId: string,
   reason: string,
   db = getDb()
-): { strike: Strike; activeStrikes: number } {
+): Promise<{ strike: Strike; activeStrikes: number }> {
   if (!reason || !reason.trim()) {
     throw new Error('A documented reason is required to excuse a strike.');
   }
@@ -614,9 +614,9 @@ export function excuseStrike(
     WHERE id = ?
   `).run(adminId, now, reason.trim(), now, strikeId);
 
-  const activeStrikes = calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
+  const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
 
-  recordActivity({
+  await recordActivity({
     actorId: adminId,
     action: 'strike_excused',
     relatedTaskId: strike.task_id,
@@ -633,12 +633,12 @@ export function excuseStrike(
 /**
  * Submit dispute for an active strike (Member)
  */
-export function submitStrikeDispute(
+export async function submitStrikeDispute(
   strikeId: string,
   userId: string,
   appealReason: string,
   db = getDb()
-): Strike {
+): Promise<Strike> {
   if (!appealReason || !appealReason.trim()) {
     throw new Error('Please provide a reason for disputing this strike.');
   }
@@ -664,7 +664,7 @@ export function submitStrikeDispute(
     WHERE id = ?
   `).run(appealReason.trim(), now, now, strikeId);
 
-  recordActivity({
+  await recordActivity({
     actorId: userId,
     action: 'strike_disputed',
     relatedTaskId: strike.task_id,
@@ -679,13 +679,13 @@ export function submitStrikeDispute(
 /**
  * Review strike dispute (Admin only)
  */
-export function reviewStrikeDispute(
+export async function reviewStrikeDispute(
   strikeId: string,
   adminId: string,
   action: 'approve' | 'reject',
   notes: string,
   db = getDb()
-): { strike: Strike; activeStrikes: number } {
+): Promise<{ strike: Strike; activeStrikes: number }> {
   const strike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as Strike | undefined;
   if (!strike) {
     throw new Error('Strike not found.');
@@ -723,9 +723,9 @@ export function reviewStrikeDispute(
     strikeId
   );
 
-  const activeStrikes = calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
+  const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
 
-  recordActivity({
+  await recordActivity({
     actorId: adminId,
     action: `strike_dispute_${action}`,
     relatedTaskId: strike.task_id,
@@ -741,13 +741,13 @@ export function reviewStrikeDispute(
 /**
  * Reinstate a suspended member (Admin only, requires reason)
  */
-export function reinstateMember(
+export async function reinstateMember(
   workspaceId: string,
   userId: string,
   adminId: string,
   reason: string,
   db = getDb()
-): { success: boolean; activeStrikes: number; message: string } {
+): Promise<{ success: boolean; activeStrikes: number; message: string }> {
   if (!reason || !reason.trim()) {
     throw new Error('A documented reason is required to reinstate a suspended member.');
   }
@@ -774,9 +774,9 @@ export function reinstateMember(
     WHERE workspace_id = ? AND user_id = ? AND status = 'active'
   `).run(now, adminId, reason.trim(), workspaceId, userId);
 
-  const activeStrikes = calculateActiveStrikes(workspaceId, userId, db);
+  const activeStrikes = await calculateActiveStrikes(workspaceId, userId, db);
 
-  recordActivity({
+  await recordActivity({
     actorId: adminId,
     action: 'member_reinstated',
     previousValue: 'suspended',
@@ -791,7 +791,7 @@ export function reinstateMember(
   }, db);
 
   // In-app notification
-  createNotification({
+  await createNotification({
     userId,
     type: 'overdue_warning',
     title: 'Workspace Membership Reinstated',
@@ -809,13 +809,13 @@ export function reinstateMember(
 /**
  * Approve a deadline extension for a task (Admin only, requires reason)
  */
-export function extendTaskDeadline(
+export async function extendTaskDeadline(
   taskId: string,
   adminId: string,
   newDeadline: string,
   reason: string,
   db = getDb()
-): any {
+): Promise<any> {
   if (!newDeadline) throw new Error('New deadline date is required.');
   if (!reason || !reason.trim()) throw new Error('A documented reason is required to approve a deadline extension.');
 
@@ -832,7 +832,7 @@ export function extendTaskDeadline(
     WHERE id = ?
   `).run(newDeadline, reason.trim(), adminId, now, taskId);
 
-  recordActivity({
+  await recordActivity({
     actorId: adminId,
     action: 'deadline_extended',
     relatedTaskId: taskId,
@@ -848,12 +848,12 @@ export function extendTaskDeadline(
 /**
  * Exempt a task from deadline accountability policy (Admin only, requires reason)
  */
-export function exemptTaskDeadline(
+export async function exemptTaskDeadline(
   taskId: string,
   adminId: string,
   reason: string,
   db = getDb()
-): any {
+): Promise<any> {
   if (!reason || !reason.trim()) throw new Error('A documented reason is required to exempt a task deadline.');
 
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as any;
@@ -869,7 +869,7 @@ export function exemptTaskDeadline(
     WHERE id = ?
   `).run(reason.trim(), adminId, now, taskId);
 
-  recordActivity({
+  await recordActivity({
     actorId: adminId,
     action: 'deadline_exempted',
     relatedTaskId: taskId,

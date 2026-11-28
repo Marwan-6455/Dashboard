@@ -684,5 +684,7 @@ export function seedDatabase(db = getDb()): void {
 }
 
 if (process.argv[1]?.endsWith('seed.ts') || process.argv[1]?.endsWith('seed.js')) {
-  seedDatabase();
+  void (async () => {
+    await seedDatabase();
+  })();
 }

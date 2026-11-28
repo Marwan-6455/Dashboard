@@ -55,7 +55,7 @@ export class DecisionService {
     return row || null;
   }
 
-  static createDecision(data: Omit<Decision, 'created_at' | 'updated_at'>): Decision {
+  static async createDecision(data: Omit<Decision, 'created_at' | 'updated_at'>): Promise<Decision> {
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -84,13 +84,13 @@ export class DecisionService {
       now
     );
 
-    return this.getDecisionById(data.id)!;
+    return (await this.getDecisionById(data.id))!;
   }
 
-  static updateDecision(id: string, updates: Partial<Decision>): Decision | null {
+  static async updateDecision(id: string, updates: Partial<Decision>): Promise<Decision | null> {
     const db = getDb();
     const now = new Date().toISOString();
-    const existing = this.getDecisionById(id);
+    const existing = await this.getDecisionById(id);
     if (!existing) return null;
 
     db.prepare(`
@@ -122,7 +122,7 @@ export class DecisionService {
       id
     );
 
-    return this.getDecisionById(id);
+    return await this.getDecisionById(id);
   }
 
   static supersedeDecision(oldId: string, newId: string, approverId: string): boolean {

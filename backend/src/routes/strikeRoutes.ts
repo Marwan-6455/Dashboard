@@ -16,6 +16,7 @@ import {
   reinstateMember,
   evaluateOverdueDeadlines
 } from '../services/strikeService.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const strikeRouter = Router();
 
@@ -47,7 +48,7 @@ const suspendSchema = z.object({
  * GET /api/strikes/my-status
  * Member view: current strike count, warning level, tasks causing strikes, upcoming deadlines, suspension status
  */
-strikeRouter.get('/my-status', (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.get('/my-status', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -55,10 +56,10 @@ strikeRouter.get('/my-status', (req: AuthenticatedRequest, res: Response): void 
 
   const db = getDb();
   const workspaceId = req.user.workspace_id || 'ws_cindermarch';
-  const policy = getStrikePolicy(workspaceId, db);
+  const policy = await getStrikePolicy(workspaceId, db);
 
   // Authoritative strike count directly from backend database
-  const activeStrikes = calculateActiveStrikes(workspaceId, req.user.id, db);
+  const activeStrikes = await calculateActiveStrikes(workspaceId, req.user.id, db);
   const warningLevel = getWarningLevel(activeStrikes, policy.strike_threshold);
   const remainingStrikes = Math.max(0, policy.strike_threshold - activeStrikes);
 
@@ -119,13 +120,13 @@ strikeRouter.get('/my-status', (req: AuthenticatedRequest, res: Response): void 
       timezone: policy.timezone
     }
   });
-});
+}));
 
 /**
  * POST /api/strikes/workspace-entry
  * Workspace-entry warning: Records entry, refreshes count, delivers in-app notification, deduplicates per session
  */
-strikeRouter.post('/workspace-entry', (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/workspace-entry', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -140,15 +141,15 @@ strikeRouter.post('/workspace-entry', (req: AuthenticatedRequest, res: Response)
   const db = getDb();
   const workspaceId = req.user.workspace_id || 'ws_cindermarch';
 
-  const entryData = recordWorkspaceEntry(workspaceId, req.user.id, sessionId, db);
+  const entryData = await recordWorkspaceEntry(workspaceId, req.user.id, sessionId, db);
   res.json(entryData);
-});
+}));
 
 /**
  * POST /api/strikes/:id/dispute
  * Member submits a dispute for a qualifying strike
  */
-strikeRouter.post('/:id/dispute', (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/:id/dispute', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -162,29 +163,29 @@ strikeRouter.post('/:id/dispute', (req: AuthenticatedRequest, res: Response): vo
 
   try {
     const db = getDb();
-    const updated = submitStrikeDispute(req.params.id, req.user.id, parseResult.data.reason, db);
+    const updated = await submitStrikeDispute(req.params.id, req.user.id, parseResult.data.reason, db);
     res.json({ success: true, strike: updated });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 /**
  * GET /api/strikes/policy
  * Get workspace strike policy
  */
-strikeRouter.get('/policy', (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.get('/policy', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-  const policy = getStrikePolicy(workspaceId, db);
+  const policy = await getStrikePolicy(workspaceId, db);
   res.json({ policy });
-});
+}));
 
 /**
  * PATCH /api/strikes/policy
  * Update workspace strike policy (Admin only, audited)
  */
-strikeRouter.patch('/policy', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.patch('/policy', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -193,21 +194,21 @@ strikeRouter.patch('/policy', requireRole(['admin']), (req: AuthenticatedRequest
   try {
     const db = getDb();
     const workspaceId = req.user.workspace_id || 'ws_cindermarch';
-    const updated = updateStrikePolicy(workspaceId, req.body, req.user.id, db);
+    const updated = await updateStrikePolicy(workspaceId, req.body, req.user.id, db);
     res.json({ success: true, policy: updated });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 /**
  * GET /api/strikes/overview
  * Workspace Owner/Admin view: Strike overview across authorized teams, filters by team and member
  */
-strikeRouter.get('/overview', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.get('/overview', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-  const policy = getStrikePolicy(workspaceId, db);
+  const policy = await getStrikePolicy(workspaceId, db);
 
   const teamId = req.query.teamId as string | undefined;
   const userId = req.query.userId as string | undefined;
@@ -255,13 +256,13 @@ strikeRouter.get('/overview', requireRole(['admin']), (req: AuthenticatedRequest
     },
     members
   });
-});
+}));
 
 /**
  * GET /api/strikes/history
  * Admin view: Full strike audit history
  */
-strikeRouter.get('/history', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.get('/history', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
@@ -301,13 +302,13 @@ strikeRouter.get('/history', requireRole(['admin']), (req: AuthenticatedRequest,
 
   const strikes = db.prepare(query).all(...params);
   res.json({ strikes });
-});
+}));
 
 /**
  * GET /api/strikes/entry-logs
  * Admin view: Workspace-entry notification logs
  */
-strikeRouter.get('/entry-logs', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.get('/entry-logs', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
@@ -324,13 +325,13 @@ strikeRouter.get('/entry-logs', requireRole(['admin']), (req: AuthenticatedReque
   `).all(workspaceId);
 
   res.json({ logs });
-});
+}));
 
 /**
  * POST /api/strikes/:id/reverse
  * Admin action: Reverse an incorrectly issued strike (requires documented reason)
  */
-strikeRouter.post('/:id/reverse', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/:id/reverse', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -344,18 +345,18 @@ strikeRouter.post('/:id/reverse', requireRole(['admin']), (req: AuthenticatedReq
 
   try {
     const db = getDb();
-    const result = reverseStrike(req.params.id, req.user.id, parseResult.data.reason, db);
+    const result = await reverseStrike(req.params.id, req.user.id, parseResult.data.reason, db);
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 /**
  * POST /api/strikes/:id/excuse
  * Admin action: Excuse a missed deadline strike (requires documented reason)
  */
-strikeRouter.post('/:id/excuse', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/:id/excuse', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -369,18 +370,18 @@ strikeRouter.post('/:id/excuse', requireRole(['admin']), (req: AuthenticatedRequ
 
   try {
     const db = getDb();
-    const result = excuseStrike(req.params.id, req.user.id, parseResult.data.reason, db);
+    const result = await excuseStrike(req.params.id, req.user.id, parseResult.data.reason, db);
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 /**
  * POST /api/strikes/:id/review-dispute
  * Admin action: Approve or reject a strike dispute
  */
-strikeRouter.post('/:id/review-dispute', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/:id/review-dispute', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -394,7 +395,7 @@ strikeRouter.post('/:id/review-dispute', requireRole(['admin']), (req: Authentic
 
   try {
     const db = getDb();
-    const result = reviewStrikeDispute(
+    const result = await reviewStrikeDispute(
       req.params.id,
       req.user.id,
       parseResult.data.action,
@@ -405,13 +406,13 @@ strikeRouter.post('/:id/review-dispute', requireRole(['admin']), (req: Authentic
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 /**
  * POST /api/strikes/members/:userId/suspend
  * Admin action: Explicitly suspend a member
  */
-strikeRouter.post('/members/:userId/suspend', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/members/:userId/suspend', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -426,18 +427,18 @@ strikeRouter.post('/members/:userId/suspend', requireRole(['admin']), (req: Auth
   try {
     const db = getDb();
     const workspaceId = req.user.workspace_id || 'ws_cindermarch';
-    const suspension = suspendMember(workspaceId, req.params.userId, parseResult.data.reason, db);
+    const suspension = await suspendMember(workspaceId, req.params.userId, parseResult.data.reason, db);
     res.json({ success: true, suspension });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 /**
  * POST /api/strikes/members/:userId/reinstate
  * Admin action: Reinstatement of a suspended member (requires documented reason)
  */
-strikeRouter.post('/members/:userId/reinstate', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/members/:userId/reinstate', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -452,24 +453,24 @@ strikeRouter.post('/members/:userId/reinstate', requireRole(['admin']), (req: Au
   try {
     const db = getDb();
     const workspaceId = req.user.workspace_id || 'ws_cindermarch';
-    const result = reinstateMember(workspaceId, req.params.userId, req.user.id, parseResult.data.reason, db);
+    const result = await reinstateMember(workspaceId, req.params.userId, req.user.id, parseResult.data.reason, db);
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 /**
  * POST /api/strikes/evaluate-now
  * Admin action: Manually trigger deadline evaluation
  */
-strikeRouter.post('/evaluate-now', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+strikeRouter.post('/evaluate-now', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-  const newlyIssued = evaluateOverdueDeadlines(workspaceId, db);
+  const newlyIssued = await evaluateOverdueDeadlines(workspaceId, db);
   res.json({
     success: true,
     issuedCount: newlyIssued.length,
     strikes: newlyIssued
   });
-});
+}));

@@ -25,23 +25,23 @@ describe('Task Management & Safe Sequential ID Generation', () => {
     `).run(now);
   });
 
-  it('generates sequential unique task IDs (T6-ENG-001, T6-ENG-002, etc.)', () => {
-    const id1 = generateTaskId(db);
+  it('generates sequential unique task IDs (T6-ENG-001, T6-ENG-002, etc.)', async () => {
+    const id1 = await generateTaskId(db);
     expect(id1).toBe('T6-ENG-001');
 
-    createTask({ title: 'Task One', description: 'Desc One' }, 'usr_lead', db);
+    await createTask({ title: 'Task One', description: 'Desc One' }, 'usr_lead', db);
 
-    const id2 = generateTaskId(db);
+    const id2 = await generateTaskId(db);
     expect(id2).toBe('T6-ENG-002');
 
-    createTask({ title: 'Task Two', description: 'Desc Two' }, 'usr_lead', db);
+    await createTask({ title: 'Task Two', description: 'Desc Two' }, 'usr_lead', db);
 
-    const id3 = generateTaskId(db);
+    const id3 = await generateTaskId(db);
     expect(id3).toBe('T6-ENG-003');
   });
 
-  it('creates task with acceptance criteria and logs activity event', () => {
-    const task = createTask(
+  it('creates task with acceptance criteria and logs activity event', async () => {
+    const task = await createTask(
       {
         title: 'Player Flashlight Battery Drain',
         description: 'Implement non-linear discharge curve when uv filter is engaged.',
@@ -64,7 +64,7 @@ describe('Task Management & Safe Sequential ID Generation', () => {
 
     // Toggle criterion
     const critId = task.acceptance_criteria[0].id;
-    const toggled = toggleAcceptanceCriterion(critId, true, 'usr_lead', db);
+    const toggled = await toggleAcceptanceCriterion(critId, true, 'usr_lead', db);
     expect(toggled.is_satisfied).toBe(1);
     expect(toggled.satisfied_by).toBe('usr_lead');
   });

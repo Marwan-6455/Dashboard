@@ -6,6 +6,7 @@ import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { User, UserRole } from '../types/index.js';
 import { AdminService } from '../services/adminService.js';
 import { acceptInvitationByToken, validateInvitationGrant } from '../services/invitationService.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const authRouter = Router();
 
@@ -32,7 +33,7 @@ function getUserWorkspaces(userId: string, db = getDb()): Array<{ id: string; na
 }
 
 // GET /api/auth/me
-authRouter.get('/me', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+authRouter.get('/me', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -55,10 +56,10 @@ authRouter.get('/me', authMiddleware, (req: AuthenticatedRequest, res: Response)
     workspaces,
     activeWorkspace
   });
-});
+}));
 
 // PATCH /api/auth/profile
-authRouter.patch('/profile', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+authRouter.patch('/profile', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -103,10 +104,10 @@ authRouter.patch('/profile', authMiddleware, (req: AuthenticatedRequest, res: Re
     workspaces,
     activeWorkspace
   });
-});
+}));
 
 // POST /api/auth/workspace/switch
-authRouter.post('/workspace/switch', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+authRouter.post('/workspace/switch', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -138,10 +139,10 @@ authRouter.post('/workspace/switch', authMiddleware, (req: AuthenticatedRequest,
   const activeWorkspace = workspaces.find(w => w.id === workspaceId) || null;
 
   res.json({ success: true, activeWorkspace, workspaces });
-});
+}));
 
 // POST /api/auth/workspace/invite
-authRouter.post('/workspace/invite', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+authRouter.post('/workspace/invite', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -159,7 +160,7 @@ authRouter.post('/workspace/invite', authMiddleware, (req: AuthenticatedRequest,
   // Find user's active workspace
   const workspaceId = req.user.workspace_id || 'ws_cindermarch';
 
-  const grantCheck = validateInvitationGrant({
+  const grantCheck = await validateInvitationGrant({
     requestedRole: role,
     actorId: req.user.id,
     workspaceId,
@@ -182,7 +183,7 @@ authRouter.post('/workspace/invite', authMiddleware, (req: AuthenticatedRequest,
     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
   `).run(id, workspaceId, email.toLowerCase(), invitationToken, role, teamId || null, req.user.id, now, expiresAt);
 
-  AdminService.logAudit({
+  await AdminService.logAudit({
     workspaceId,
     actorId: req.user.id,
     actorName: req.user.display_name,
@@ -208,10 +209,10 @@ authRouter.post('/workspace/invite', authMiddleware, (req: AuthenticatedRequest,
       inviteUrl: `/?invite=${invitationToken}`
     }
   });
-});
+}));
 
 // GET /api/auth/invitations (list invites for current workspace)
-authRouter.get('/invitations', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+authRouter.get('/invitations', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -230,10 +231,10 @@ authRouter.get('/invitations', authMiddleware, (req: AuthenticatedRequest, res: 
 
   const invitations = stmt.all(workspaceId);
   res.json({ invitations });
-});
+}));
 
 // DELETE /api/auth/invitations/:id (revoke invitation)
-authRouter.delete('/invitations/:id', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+authRouter.delete('/invitations/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -271,7 +272,7 @@ authRouter.delete('/invitations/:id', authMiddleware, (req: AuthenticatedRequest
     UPDATE workspace_invitations SET status = 'revoked' WHERE id = ? AND workspace_id = ?
   `).run(req.params.id, workspaceId);
 
-  AdminService.logAudit({
+  await AdminService.logAudit({
     workspaceId,
     actorId: req.user.id,
     actorName: req.user.display_name,
@@ -282,10 +283,10 @@ authRouter.delete('/invitations/:id', authMiddleware, (req: AuthenticatedRequest
   });
 
   res.json({ success: true, message: 'Invitation revoked.' });
-});
+}));
 
 // GET /api/auth/invitations/verify/:token (public inspection of invite)
-authRouter.get('/invitations/verify/:token', (req: Request, res: Response): void => {
+authRouter.get('/invitations/verify/:token', asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const db = getDb();
   const stmt = db.prepare(`
     SELECT wi.*, w.name as workspace_name, u.display_name as invited_by_name
@@ -318,10 +319,10 @@ authRouter.get('/invitations/verify/:token', (req: Request, res: Response): void
     invitedByName: inv.invited_by_name || 'Team Lead',
     expiresAt: inv.expires_at
   });
-});
+}));
 
 // POST /api/auth/invitations/accept (for authenticated users joining a workspace)
-authRouter.post('/invitations/accept', authMiddleware, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+authRouter.post('/invitations/accept', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated.' });
     return;
@@ -348,4 +349,4 @@ authRouter.post('/invitations/accept', authMiddleware, async (req: Authenticated
   } catch (err: any) {
     res.status(err?.statusCode || 400).json({ error: err?.message || 'Failed to accept invitation.' });
   }
-});
+}));

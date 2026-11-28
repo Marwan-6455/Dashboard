@@ -10,7 +10,7 @@ export function getUVCSProvider() {
   return uvcsProvider;
 }
 
-export function recordChangeset(
+export async function recordChangeset(
   data: {
     repositoryId?: string;
     changesetId: string;
@@ -24,7 +24,7 @@ export function recordChangeset(
   },
   userId: string,
   db = getDb()
-): UVCSChangeset {
+): Promise<UVCSChangeset> {
   const repoId = data.repositoryId || 'Terminal6-Main@cindermarch';
   const cleanCsId = data.changesetId.trim();
   const now = new Date().toISOString();
@@ -66,19 +66,19 @@ export function recordChangeset(
 
   // Link to task if specified
   if (data.taskId) {
-    linkChangesetToTask(data.taskId, changesetId, userId, db);
+    await linkChangesetToTask(data.taskId, changesetId, userId, db);
   }
 
   const resultStmt = db.prepare('SELECT * FROM uvcs_changesets WHERE id = ?');
   return (resultStmt.get(changesetId) as unknown) as UVCSChangeset;
 }
 
-export function linkChangesetToTask(
+export async function linkChangesetToTask(
   taskId: string,
   changesetId: string,
   userId: string,
   db = getDb()
-): void {
+): Promise<void> {
   const checkStmt = db.prepare('SELECT * FROM task_changesets WHERE task_id = ? AND changeset_id = ?');
   const existing = checkStmt.get(taskId, changesetId);
 
@@ -94,7 +94,7 @@ export function linkChangesetToTask(
     const csStmt = db.prepare('SELECT changeset_id FROM uvcs_changesets WHERE id = ?');
     const cs = csStmt.get(changesetId) as { changeset_id: string } | undefined;
 
-    recordActivity(
+    await recordActivity(
       userId,
       'changeset_linked',
       taskId,
@@ -107,18 +107,18 @@ export function linkChangesetToTask(
   }
 }
 
-export function unlinkChangesetFromTask(
+export async function unlinkChangesetFromTask(
   taskId: string,
   changesetId: string,
   userId: string,
   db = getDb()
-): void {
+): Promise<void> {
   db.prepare('DELETE FROM task_changesets WHERE task_id = ? AND changeset_id = ?').run(taskId, changesetId);
 
   const csStmt = db.prepare('SELECT changeset_id FROM uvcs_changesets WHERE id = ?');
   const cs = csStmt.get(changesetId) as { changeset_id: string } | undefined;
 
-  recordActivity(
+  await recordActivity(
     userId,
     'changeset_unlinked',
     taskId,

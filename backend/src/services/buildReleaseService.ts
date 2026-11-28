@@ -35,7 +35,7 @@ export class BuildReleaseService {
     return (db.prepare('SELECT * FROM builds WHERE id = ?').get(id) as unknown as Build) || null;
   }
 
-  static registerBuild(data: Omit<Build, 'created_at'>): Build {
+  static async registerBuild(data: Omit<Build, 'created_at'>): Promise<Build> {
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -67,7 +67,7 @@ export class BuildReleaseService {
       data.completed_at || (data.status === 'Succeeded' ? now : null)
     );
 
-    return this.getBuildById(data.id)!;
+    return (await this.getBuildById(data.id))!;
   }
 
   static getReleases(projectId?: string): (Release & { build_version?: string; creator_name?: string })[] {

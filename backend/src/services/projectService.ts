@@ -20,7 +20,7 @@ export class ProjectService {
     return row || null;
   }
 
-  static createProject(data: Partial<Project> & { id: string; name: string; description: string; repository_id: string }): Project {
+  static async createProject(data: Partial<Project> & { id: string; name: string; description: string; repository_id: string }): Promise<Project> {
     const db = getDb();
     const now = new Date().toISOString();
     db.prepare(`
@@ -39,12 +39,12 @@ export class ProjectService {
       data.target_platforms_json || JSON.stringify(['PC/Steam']),
       now
     );
-    return this.getProjectById(data.id)!;
+    return (await this.getProjectById(data.id))!;
   }
 
-  static updateProject(id: string, updates: Partial<Project>): Project | null {
+  static async updateProject(id: string, updates: Partial<Project>): Promise<Project | null> {
     const db = getDb();
-    const existing = this.getProjectById(id);
+    const existing = await this.getProjectById(id);
     if (!existing) return null;
 
     db.prepare(`
@@ -68,7 +68,7 @@ export class ProjectService {
       id
     );
 
-    return this.getProjectById(id);
+    return await this.getProjectById(id);
   }
 
   static getMilestones(projectId?: string): Milestone[] {

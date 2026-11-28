@@ -45,14 +45,14 @@ function taskBelongsToWorkspace(evidence: any, workspaceId: string): boolean {
   return (evidence.task_workspace_id ?? 'ws_cindermarch') === workspaceId;
 }
 
-function canViewEvidence(
+async function canViewEvidence(
   evidence: any,
   userId: string,
   workspaceId: string,
   perms: ReturnType<typeof TaskAuthService.getPermissions>,
   db = getDb()
-): boolean {
-  if (!isActiveWorkspaceMember(userId, workspaceId, db)) {
+): Promise<boolean> {
+  if (!(await isActiveWorkspaceMember(userId, workspaceId, db))) {
     return false;
   }
 
@@ -64,14 +64,14 @@ function canViewEvidence(
     return true;
   }
 
-  if (!isWorkspaceMember(evidence.uploader_id, workspaceId, db)) {
+  if (!(await isWorkspaceMember(evidence.uploader_id, workspaceId, db))) {
     return false;
   }
 
   return perms.canManageAll;
 }
 
-export function createEvidence(
+export async function createEvidence(
   data: {
     taskId?: string | null;
     originalFilename: string;
@@ -87,7 +87,7 @@ export function createEvidence(
   uploaderId: string,
   workspaceIdOrDb: string | ReturnType<typeof getDb> = 'ws_cindermarch',
   dbArg?: ReturnType<typeof getDb>
-): Evidence {
+): Promise<Evidence> {
   const workspaceId = typeof workspaceIdOrDb === 'string' ? workspaceIdOrDb : 'ws_cindermarch';
   const db = typeof workspaceIdOrDb === 'string' ? dbArg || getDb() : workspaceIdOrDb;
 
@@ -133,7 +133,7 @@ export function createEvidence(
   );
 
   if (data.taskId) {
-    recordActivity(
+    await recordActivity(
       uploaderId,
       'evidence_uploaded',
       data.taskId,
@@ -162,12 +162,12 @@ export function createEvidence(
   };
 }
 
-export function getEvidence(filters: ScopedFilters, db = getDb()): any[] {
-  if (!isActiveWorkspaceMember(filters.userId, filters.workspaceId, db)) {
+export async function getEvidence(filters: ScopedFilters, db = getDb()): Promise<any[]> {
+  if (!(await isActiveWorkspaceMember(filters.userId, filters.workspaceId, db))) {
     return [];
   }
 
-  const perms = TaskAuthService.getPermissions(filters.userId, filters.workspaceId, db);
+  const perms = await TaskAuthService.getPermissions(filters.userId, filters.workspaceId, db);
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -232,40 +232,40 @@ export function getEvidenceById(id: string, db = getDb()): any {
   return stmt.get(id);
 }
 
-export function getAuthorizedEvidenceById(
+export async function getAuthorizedEvidenceById(
   id: string,
   userId: string,
   workspaceId: string,
   db = getDb()
-): any {
-  const evidence = getEvidenceById(id, db);
+): Promise<any> {
+  const evidence = await getEvidenceById(id, db);
   if (!evidence) {
     throw httpError(404, `Evidence ${id} not found.`);
   }
 
-  const perms = TaskAuthService.getPermissions(userId, workspaceId, db);
-  if (!canViewEvidence(evidence, userId, workspaceId, perms, db)) {
+  const perms = await TaskAuthService.getPermissions(userId, workspaceId, db);
+  if (!(await canViewEvidence(evidence, userId, workspaceId, perms, db))) {
     throw httpError(403, 'Access denied: You do not have permission to access this evidence.');
   }
 
   return evidence;
 }
 
-export function deleteEvidence(id: string, actorId: string, workspaceId: string, db = getDb()): void {
-  const evidence = getEvidenceById(id, db);
+export async function deleteEvidence(id: string, actorId: string, workspaceId: string, db = getDb()): Promise<void> {
+  const evidence = await getEvidenceById(id, db);
   if (!evidence) {
     throw httpError(404, `Evidence ${id} not found.`);
   }
 
   const belongsToWorkspace = evidence.task_id
     ? taskBelongsToWorkspace(evidence, workspaceId)
-    : isWorkspaceMember(evidence.uploader_id, workspaceId, db);
+    : await isWorkspaceMember(evidence.uploader_id, workspaceId, db);
 
-  if (!belongsToWorkspace || !isActiveWorkspaceMember(actorId, workspaceId, db)) {
+  if (!belongsToWorkspace || !(await isActiveWorkspaceMember(actorId, workspaceId, db))) {
     throw httpError(403, 'Access denied: Evidence belongs to a different workspace.');
   }
 
-  const perms = TaskAuthService.getPermissions(actorId, workspaceId, db);
+  const perms = await TaskAuthService.getPermissions(actorId, workspaceId, db);
   const isUploader = evidence.uploader_id === actorId;
   const managesTaskTeam = Boolean(
     perms.isTeamManager &&
@@ -293,7 +293,7 @@ export function deleteEvidence(id: string, actorId: string, workspaceId: string,
   db.prepare('DELETE FROM evidence WHERE id = ?').run(id);
 
   if (evidence.task_id) {
-    recordActivity(
+    await recordActivity(
       actorId,
       'evidence_removed',
       evidence.task_id,

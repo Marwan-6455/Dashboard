@@ -108,10 +108,10 @@ describe('Six Teams System, Access Control & Real Deadlines', () => {
     expect(userMemberships.find((m) => m.team_id === 'team_engine').role).toBe('manager');
   });
 
-  it('creates task with teamId, deadline, and schedules persistent reminders', () => {
+  it('creates task with teamId, deadline, and schedules persistent reminders', async () => {
     const futureDeadline = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(); // 48 hours from now
 
-    const task = createTask(
+    const task = await createTask(
       {
         title: 'Implement Volumetric Fog Shaders',
         description: 'Atmospheric depth and light scattering in Sector B.',
@@ -129,9 +129,9 @@ describe('Six Teams System, Access Control & Real Deadlines', () => {
     expect(task.deadline).toBe(futureDeadline);
 
     // Schedule reminders
-    scheduleTaskReminders(task.id, futureDeadline, 'ws_cindermarch', db);
+    await scheduleTaskReminders(task.id, futureDeadline, 'ws_cindermarch', db);
 
-    const stats = getReminderStats(db);
+    const stats = await getReminderStats(db);
     // Should have 24h reminder, 2h reminder, and due-time reminder scheduled
     expect(stats.pending).toBeGreaterThanOrEqual(2);
 
@@ -142,16 +142,16 @@ describe('Six Teams System, Access Control & Real Deadlines', () => {
     expect(reminders.some((r) => r.reminder_type === 'deadline_2h')).toBe(true);
   });
 
-  it('filters tasks accurately by teamId', () => {
-    createTask({ title: 'Engine Task 1', teamId: 'team_engine' }, 'usr_owner', db);
-    createTask({ title: 'Engine Task 2', teamId: 'team_engine' }, 'usr_owner', db);
-    createTask({ title: 'Story Task 1', teamId: 'team_story' }, 'usr_owner', db);
+  it('filters tasks accurately by teamId', async () => {
+    await createTask({ title: 'Engine Task 1', teamId: 'team_engine' }, 'usr_owner', db);
+    await createTask({ title: 'Engine Task 2', teamId: 'team_engine' }, 'usr_owner', db);
+    await createTask({ title: 'Story Task 1', teamId: 'team_story' }, 'usr_owner', db);
 
-    const engineTasks = getTasks({ teamId: 'team_engine' }, db);
+    const engineTasks = await getTasks({ teamId: 'team_engine' }, db);
     expect(engineTasks.length).toBe(2);
     expect(engineTasks.every((t) => t.team_id === 'team_engine')).toBe(true);
 
-    const storyTasks = getTasks({ teamId: 'team_story' }, db);
+    const storyTasks = await getTasks({ teamId: 'team_story' }, db);
     expect(storyTasks.length).toBe(1);
     expect(storyTasks[0].title).toBe('Story Task 1');
   });

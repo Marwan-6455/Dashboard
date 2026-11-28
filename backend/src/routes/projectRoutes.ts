@@ -1,24 +1,25 @@
 import { Router, Response } from 'express';
 import { ProjectService } from '../services/projectService.js';
 import { authMiddleware, requireRole, AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const projectRouter = Router();
 
 // List all projects
-projectRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.get('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-    const projects = ProjectService.getAllProjects(workspaceId);
+    const projects = await ProjectService.getAllProjects(workspaceId);
     res.json({ projects });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Get single project
-projectRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.get('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const project = ProjectService.getProjectById(req.params.id);
+    const project = await ProjectService.getProjectById(req.params.id);
     if (!project) {
       res.status(404).json({ error: 'Project not found.' });
       return;
@@ -27,10 +28,10 @@ projectRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Respo
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Create project (Owner/Admin)
-projectRouter.post('/', authMiddleware, requireRole(['owner', 'admin']), (req: AuthenticatedRequest, res: Response) => {
+projectRouter.post('/', authMiddleware, requireRole(['owner', 'admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id, name, description, repository_id, status, unity_version, target_platforms_json } = req.body;
     if (!id || !name || !description || !repository_id) {
@@ -38,7 +39,7 @@ projectRouter.post('/', authMiddleware, requireRole(['owner', 'admin']), (req: A
       return;
     }
     const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-    const project = ProjectService.createProject({
+    const project = await ProjectService.createProject({
       id,
       workspace_id: workspaceId,
       name,
@@ -53,12 +54,12 @@ projectRouter.post('/', authMiddleware, requireRole(['owner', 'admin']), (req: A
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Update project (Owner/Admin)
-projectRouter.patch('/:id', authMiddleware, requireRole(['owner', 'admin']), (req: AuthenticatedRequest, res: Response) => {
+projectRouter.patch('/:id', authMiddleware, requireRole(['owner', 'admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const project = ProjectService.updateProject(req.params.id, req.body);
+    const project = await ProjectService.updateProject(req.params.id, req.body);
     if (!project) {
       res.status(404).json({ error: 'Project not found.' });
       return;
@@ -67,29 +68,29 @@ projectRouter.patch('/:id', authMiddleware, requireRole(['owner', 'admin']), (re
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Get project health telemetry & explainable signals
-projectRouter.get('/:id/health', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.get('/:id/health', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const health = ProjectService.calculateProjectHealth(req.params.id);
+    const health = await ProjectService.calculateProjectHealth(req.params.id);
     res.json(health);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Milestones
-projectRouter.get('/:id/milestones', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.get('/:id/milestones', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const milestones = ProjectService.getMilestones(req.params.id);
+    const milestones = await ProjectService.getMilestones(req.params.id);
     res.json({ milestones });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
-projectRouter.post('/:id/milestones', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.post('/:id/milestones', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { title, description, target_date, status, completion_requirements, dependencies_json } = req.body;
     if (!title || !target_date) {
@@ -97,7 +98,7 @@ projectRouter.post('/:id/milestones', authMiddleware, (req: AuthenticatedRequest
       return;
     }
     const id = `mls_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const milestone = ProjectService.createMilestone({
+    const milestone = await ProjectService.createMilestone({
       id,
       project_id: req.params.id,
       title,
@@ -113,11 +114,11 @@ projectRouter.post('/:id/milestones', authMiddleware, (req: AuthenticatedRequest
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
-projectRouter.patch('/:id/milestones/:mId', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.patch('/:id/milestones/:mId', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const milestone = ProjectService.updateMilestone(req.params.mId, req.body);
+    const milestone = await ProjectService.updateMilestone(req.params.mId, req.body);
     if (!milestone) {
       res.status(404).json({ error: 'Milestone not found.' });
       return;
@@ -126,19 +127,19 @@ projectRouter.patch('/:id/milestones/:mId', authMiddleware, (req: AuthenticatedR
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Sprints
-projectRouter.get('/:id/sprints', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.get('/:id/sprints', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const sprints = ProjectService.getSprints(req.params.id);
+    const sprints = await ProjectService.getSprints(req.params.id);
     res.json({ sprints });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
-projectRouter.post('/:id/sprints', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.post('/:id/sprints', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { name, goal, start_date, end_date, team_id, capacity_hours, status } = req.body;
     if (!name || !goal || !start_date || !end_date) {
@@ -146,7 +147,7 @@ projectRouter.post('/:id/sprints', authMiddleware, (req: AuthenticatedRequest, r
       return;
     }
     const id = `sp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const sprint = ProjectService.createSprint({
+    const sprint = await ProjectService.createSprint({
       id,
       project_id: req.params.id,
       team_id,
@@ -162,11 +163,11 @@ projectRouter.post('/:id/sprints', authMiddleware, (req: AuthenticatedRequest, r
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
-projectRouter.patch('/:id/sprints/:sId', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+projectRouter.patch('/:id/sprints/:sId', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const sprint = ProjectService.updateSprint(req.params.sId, req.body);
+    const sprint = await ProjectService.updateSprint(req.params.sId, req.body);
     if (!sprint) {
       res.status(404).json({ error: 'Sprint not found.' });
       return;
@@ -175,4 +176,4 @@ projectRouter.patch('/:id/sprints/:sId', authMiddleware, (req: AuthenticatedRequ
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));

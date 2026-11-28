@@ -105,8 +105,8 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     setDbForTesting(null);
   });
 
-  it('correctly establishes Primary Owner KNG_MG with 0 of 2 Super Admins appointed', () => {
-    const overview = AdminService.getAdminOverview('ws_cindermarch', 'usr_owner');
+  it('correctly establishes Primary Owner KNG_MG with 0 of 2 Super Admins appointed', async () => {
+    const overview = await AdminService.getAdminOverview('ws_cindermarch', 'usr_owner');
 
     expect(overview.primaryOwner.id).toBe('usr_owner');
     expect(overview.primaryOwner.displayName).toBe('KNG_MG');
@@ -175,7 +175,7 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       reason: 'Engineering Lead'
     });
 
-    const overview = AdminService.getAdminOverview('ws_cindermarch', 'usr_owner');
+    const overview = await AdminService.getAdminOverview('ws_cindermarch', 'usr_owner');
     expect(overview.superAdmins.length).toBe(2);
     expect(overview.superAdminSlots.usedSlots).toBe(2);
     expect(overview.superAdminSlots.availableSlots).toBe(0);
@@ -242,7 +242,7 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       targetUserId: 'usr_candidate1'
     });
 
-    expect(AdminService.getAdminOverview('ws_cindermarch', 'usr_owner').superAdminSlots.availableSlots).toBe(1);
+    expect((await AdminService.getAdminOverview('ws_cindermarch', 'usr_owner')).superAdminSlots.availableSlots).toBe(1);
 
     // Revoke
     const revokeRes = await AdminService.revokeSuperAdmin({
@@ -254,7 +254,7 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(revokeRes.success).toBe(true);
 
     // Slot is now available again
-    expect(AdminService.getAdminOverview('ws_cindermarch', 'usr_owner').superAdminSlots.availableSlots).toBe(2);
+    expect((await AdminService.getAdminOverview('ws_cindermarch', 'usr_owner')).superAdminSlots.availableSlots).toBe(2);
 
     const member = db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
       .get('ws_cindermarch', 'usr_candidate1') as any;
@@ -263,14 +263,14 @@ describe('Three Super Admins & Studio Administration Governance', () => {
 
   it('protects the Primary Owner account from suspension, demotion, or revocation', async () => {
     // Attempt to suspend Primary Owner
-    expect(() => {
+    await expect(
       AdminService.suspendMember({
         workspaceId: 'ws_cindermarch',
         actorId: 'usr_owner',
         targetUserId: 'usr_owner',
         reason: 'Illegal suspension attempt'
-      });
-    }).toThrow(/Primary Owner.*cannot be suspended/i);
+      })
+    ).rejects.toThrow(/Primary Owner.*cannot be suspended/i);
 
     // Attempt to revoke Primary Owner
     await expect(
@@ -291,7 +291,7 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     });
 
     // 2. Super Admin suspends usr_member
-    const suspendRes = AdminService.suspendMember({
+    const suspendRes = await AdminService.suspendMember({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_candidate1',
       targetUserId: 'usr_member',
@@ -307,9 +307,9 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(member.suspension_reason).toContain('Breach of studio verification gate');
   });
 
-  it('allows reinstating a suspended member with documented reason', () => {
+  it('allows reinstating a suspended member with documented reason', async () => {
     // Suspend
-    AdminService.suspendMember({
+    await AdminService.suspendMember({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       targetUserId: 'usr_member',
@@ -317,7 +317,7 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     });
 
     // Reinstate
-    const reinstateRes = AdminService.reinstateMember({
+    const reinstateRes = await AdminService.reinstateMember({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       targetUserId: 'usr_member',
@@ -332,8 +332,8 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(member.reinstatement_reason).toContain('Policy review complete');
   });
 
-  it('allows authorized administrators to reassign a member outstanding work', () => {
-    const reassignRes = AdminService.reassignTasks({
+  it('allows authorized administrators to reassign a member outstanding work', async () => {
+    const reassignRes = await AdminService.reassignTasks({
       workspaceId: 'ws_cindermarch',
       actorId: 'usr_owner',
       fromUserId: 'usr_member',
@@ -360,7 +360,7 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       reason: 'Audit trail verification promotion'
     });
 
-    const auditRes = AdminService.getAuditLog({
+    const auditRes = await AdminService.getAuditLog({
       workspaceId: 'ws_cindermarch',
       limit: 50,
       offset: 0

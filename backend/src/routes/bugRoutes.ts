@@ -1,14 +1,15 @@
 import { Router, Response } from 'express';
 import { BugService } from '../services/bugService.js';
 import { authMiddleware, requireRole, AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const bugRouter = Router();
 
 // List bugs with filters
-bugRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+bugRouter.get('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId, status, severity, priority, assignedTo, assignedTeamId } = req.query;
-    const bugs = BugService.getBugs({
+    const bugs = await BugService.getBugs({
       projectId: projectId as string,
       status: status as string,
       severity: severity as string,
@@ -20,23 +21,23 @@ bugRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) =>
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Triage summary
-bugRouter.get('/triage/summary', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+bugRouter.get('/triage/summary', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId } = req.query;
-    const summary = BugService.getTriageSummary(projectId as string);
+    const summary = await BugService.getTriageSummary(projectId as string);
     res.json(summary);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Get bug by ID
-bugRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+bugRouter.get('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const bug = BugService.getBugById(req.params.id);
+    const bug = await BugService.getBugById(req.params.id);
     if (!bug) {
       res.status(404).json({ error: 'Bug report not found.' });
       return;
@@ -45,10 +46,10 @@ bugRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response)
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Create new bug report
-bugRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+bugRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const {
       project_id,
@@ -76,7 +77,7 @@ bugRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response) =
     const randNum = Math.floor(100 + Math.random() * 900);
     const id = `${prefix}-${randNum}`;
 
-    const bug = BugService.createBug({
+    const bug = await BugService.createBug({
       id,
       project_id,
       title,
@@ -101,12 +102,12 @@ bugRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response) =
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Update bug report
-bugRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+bugRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const bug = BugService.updateBug(req.params.id, req.body);
+    const bug = await BugService.updateBug(req.params.id, req.body);
     if (!bug) {
       res.status(404).json({ error: 'Bug report not found.' });
       return;
@@ -115,10 +116,10 @@ bugRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Respons
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // QA Verification Gate: tester verifies or reopens bug
-bugRouter.post('/:id/verify', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+bugRouter.post('/:id/verify', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { passed, notes } = req.body;
     if (typeof passed !== 'boolean') {
@@ -126,7 +127,7 @@ bugRouter.post('/:id/verify', authMiddleware, (req: AuthenticatedRequest, res: R
       return;
     }
 
-    const bug = BugService.verifyBug(req.params.id, req.user!.id, passed, notes);
+    const bug = await BugService.verifyBug(req.params.id, req.user!.id, passed, notes);
     if (!bug) {
       res.status(404).json({ error: 'Bug report not found.' });
       return;
@@ -136,4 +137,4 @@ bugRouter.post('/:id/verify', authMiddleware, (req: AuthenticatedRequest, res: R
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));

@@ -1,14 +1,15 @@
 import { Router, Response } from 'express';
 import { AssetService } from '../services/assetService.js';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const assetRouter = Router();
 
 // List assets with filters
-assetRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+assetRouter.get('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId, teamId, category, status, pipelineStage } = req.query;
-    const assets = AssetService.getAssets({
+    const assets = await AssetService.getAssets({
       projectId: projectId as string,
       teamId: teamId as string,
       category: category as string,
@@ -19,12 +20,12 @@ assetRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) 
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Get single asset
-assetRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+assetRouter.get('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const asset = AssetService.getAssetById(req.params.id);
+    const asset = await AssetService.getAssetById(req.params.id);
     if (!asset) {
       res.status(404).json({ error: 'Asset not found.' });
       return;
@@ -33,10 +34,10 @@ assetRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Respons
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Create new asset record
-assetRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+assetRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const {
       project_id,
@@ -61,7 +62,7 @@ assetRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response)
     }
 
     const id = `ast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const asset = AssetService.createAsset({
+    const asset = await AssetService.createAsset({
       id,
       project_id,
       team_id: team_id || null,
@@ -84,12 +85,12 @@ assetRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response)
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Update asset
-assetRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+assetRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const asset = AssetService.updateAsset(req.params.id, req.body);
+    const asset = await AssetService.updateAsset(req.params.id, req.body);
     if (!asset) {
       res.status(404).json({ error: 'Asset not found.' });
       return;
@@ -98,17 +99,17 @@ assetRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Respo
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Update asset approval status
-assetRouter.post('/:id/status', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+assetRouter.post('/:id/status', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { status, pipelineStage } = req.body;
     if (!status) {
       res.status(400).json({ error: 'Status is required.' });
       return;
     }
-    const asset = AssetService.updateAssetStatus(req.params.id, status, pipelineStage);
+    const asset = await AssetService.updateAssetStatus(req.params.id, status, pipelineStage);
     if (!asset) {
       res.status(404).json({ error: 'Asset not found.' });
       return;
@@ -117,4 +118,4 @@ assetRouter.post('/:id/status', authMiddleware, (req: AuthenticatedRequest, res:
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));

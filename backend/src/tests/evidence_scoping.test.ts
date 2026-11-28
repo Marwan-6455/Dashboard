@@ -111,39 +111,39 @@ describe('Evidence workspace scoping and authorization', () => {
     setDbForTesting(null);
   });
 
-  it('lists only task evidence from the caller workspace', () => {
-    const rows = getEvidence({ workspaceId: MAIN, userId: 'usr_dev' }, db);
+  it('lists only task evidence from the caller workspace', async () => {
+    const rows = await getEvidence({ workspaceId: MAIN, userId: 'usr_dev' }, db);
     const ids = rows.map((row) => row.id);
 
     expect(ids).toContain('ev_main');
     expect(ids).not.toContain('ev_other');
   });
 
-  it('hides standalone evidence from other members but shows it to workspace admins', () => {
-    const developerRows = getEvidence({ workspaceId: MAIN, userId: 'usr_dev2' }, db);
+  it('hides standalone evidence from other members but shows it to workspace admins', async () => {
+    const developerRows = await getEvidence({ workspaceId: MAIN, userId: 'usr_dev2' }, db);
     expect(developerRows.map((row) => row.id)).not.toContain('ev_standalone_dev');
     expect(developerRows.map((row) => row.id)).not.toContain('ev_standalone_other');
 
-    const adminRows = getEvidence({ workspaceId: MAIN, userId: 'usr_apex' }, db);
+    const adminRows = await getEvidence({ workspaceId: MAIN, userId: 'usr_apex' }, db);
     expect(adminRows.map((row) => row.id)).toContain('ev_standalone_dev');
     expect(adminRows.map((row) => row.id)).not.toContain('ev_standalone_other');
 
-    const uploaderRows = getEvidence({ workspaceId: MAIN, userId: 'usr_dev' }, db);
+    const uploaderRows = await getEvidence({ workspaceId: MAIN, userId: 'usr_dev' }, db);
     expect(uploaderRows.map((row) => row.id)).toContain('ev_standalone_dev');
   });
 
-  it('returns raw evidence rows with task workspace and team identifiers', () => {
-    const row = getEvidenceById('ev_main', db);
+  it('returns raw evidence rows with task workspace and team identifiers', async () => {
+    const row = await getEvidenceById('ev_main', db);
 
     expect(row.task_workspace_id).toBe(MAIN);
     expect(row.task_team_id).toBe('team_a');
   });
 
-  it('rejects evidence creation for a task in another workspace', () => {
+  it('rejects evidence creation for a task in another workspace', async () => {
     expect.assertions(1);
 
     try {
-      createEvidence(
+      await createEvidence(
         {
           taskId: 'task_other',
           originalFilename: 'proof.png',
@@ -163,11 +163,11 @@ describe('Evidence workspace scoping and authorization', () => {
     }
   });
 
-  it('rejects evidence creation for a missing task', () => {
+  it('rejects evidence creation for a missing task', async () => {
     expect.assertions(1);
 
     try {
-      createEvidence(
+      await createEvidence(
         {
           taskId: 'task_missing',
           originalFilename: 'proof.png',
@@ -187,8 +187,8 @@ describe('Evidence workspace scoping and authorization', () => {
     }
   });
 
-  it('allows only the uploader, admins and the managing team manager to delete evidence', () => {
-    expect(deleteEvidence('ev_main', 'usr_dev', MAIN, db)).toBeUndefined();
+  it('allows only the uploader, admins and the managing team manager to delete evidence', async () => {
+    await expect(deleteEvidence('ev_main', 'usr_dev', MAIN, db)).resolves.toBeUndefined();
 
     db.prepare(`
       INSERT INTO evidence (
@@ -197,49 +197,49 @@ describe('Evidence workspace scoping and authorization', () => {
       ) VALUES ('ev_main_2', 'task_main', 'usr_dev', 'ev_main_2.png', '', '', 'image/png', 1, 'screenshot', 'ev_main_2', ?)
     `).run(new Date().toISOString());
 
-    expect(() => deleteEvidence('ev_main_2', 'usr_dev2', MAIN, db)).toThrow(/not authorized/i);
-    expect(getEvidenceById('ev_main_2', db)).toBeTruthy();
+    await expect(deleteEvidence('ev_main_2', 'usr_dev2', MAIN, db)).rejects.toThrow(/not authorized/i);
+    expect(await getEvidenceById('ev_main_2', db)).toBeTruthy();
 
-    expect(deleteEvidence('ev_main_2', 'usr_mgr', MAIN, db)).toBeUndefined();
+    await expect(deleteEvidence('ev_main_2', 'usr_mgr', MAIN, db)).resolves.toBeUndefined();
   });
 
-  it('lets a workspace admin delete standalone evidence but blocks unrelated developers', () => {
-    expect(() => deleteEvidence('ev_standalone_dev', 'usr_dev2', MAIN, db)).toThrow(/not authorized/i);
-    expect(deleteEvidence('ev_standalone_dev', 'usr_apex', MAIN, db)).toBeUndefined();
+  it('lets a workspace admin delete standalone evidence but blocks unrelated developers', async () => {
+    await expect(deleteEvidence('ev_standalone_dev', 'usr_dev2', MAIN, db)).rejects.toThrow(/not authorized/i);
+    await expect(deleteEvidence('ev_standalone_dev', 'usr_apex', MAIN, db)).resolves.toBeUndefined();
   });
 
-  it('blocks deleting evidence across workspaces', () => {
+  it('blocks deleting evidence across workspaces', async () => {
     expect.assertions(1);
 
     try {
-      deleteEvidence('ev_other', 'usr_dev', MAIN, db);
+      await deleteEvidence('ev_other', 'usr_dev', MAIN, db);
     } catch (err: any) {
       expect(err.statusCode).toBe(403);
     }
   });
 
-  it('returns 404 for a missing evidence row instead of a generic failure', () => {
+  it('returns 404 for a missing evidence row instead of a generic failure', async () => {
     expect.assertions(1);
 
     try {
-      deleteEvidence('ev_missing', 'usr_apex', MAIN, db);
+      await deleteEvidence('ev_missing', 'usr_apex', MAIN, db);
     } catch (err: any) {
       expect(err.statusCode).toBe(404);
     }
   });
 
-  it('authorizes individual evidence reads by workspace', () => {
-    expect(getAuthorizedEvidenceById('ev_main', 'usr_dev', MAIN, db).id).toBe('ev_main');
+  it('authorizes individual evidence reads by workspace', async () => {
+    expect((await getAuthorizedEvidenceById('ev_main', 'usr_dev', MAIN, db)).id).toBe('ev_main');
 
     expect.assertions(3);
     try {
-      getAuthorizedEvidenceById('ev_other', 'usr_dev', MAIN, db);
+      await getAuthorizedEvidenceById('ev_other', 'usr_dev', MAIN, db);
     } catch (err: any) {
       expect(err.statusCode).toBe(403);
     }
 
     try {
-      getAuthorizedEvidenceById('ev_missing', 'usr_dev', MAIN, db);
+      await getAuthorizedEvidenceById('ev_missing', 'usr_dev', MAIN, db);
     } catch (err: any) {
       expect(err.statusCode).toBe(404);
     }

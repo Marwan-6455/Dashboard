@@ -10,6 +10,7 @@ import {
   getEvidence
 } from '../services/evidenceService.js';
 import { EvidenceType } from '../types/index.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const evidenceRouter = Router();
 
@@ -25,30 +26,30 @@ function sendServiceError(res: Response, err: any): void {
   res.status(statusCode).json({ error: err?.message || 'Evidence request failed.' });
 }
 
-evidenceRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
+evidenceRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { taskId, evidenceType } = req.query;
-  const items = getEvidence({
+  const items = await getEvidence({
     taskId: taskId as string,
     evidenceType: evidenceType as string,
     workspaceId: currentWorkspaceId(req),
     userId: req.user!.id
   });
   res.json({ evidence: items });
-});
+}));
 
-evidenceRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
+evidenceRouter.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const item = getAuthorizedEvidenceById(req.params.id, req.user!.id, currentWorkspaceId(req));
+    const item = await getAuthorizedEvidenceById(req.params.id, req.user!.id, currentWorkspaceId(req));
     res.json({ evidence: item });
   } catch (err: any) {
     sendServiceError(res, err);
   }
-});
+}));
 
-evidenceRouter.get('/:id/file', (req: AuthenticatedRequest, res: Response): void => {
+evidenceRouter.get('/:id/file', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   let item: any;
   try {
-    item = getAuthorizedEvidenceById(req.params.id, req.user!.id, currentWorkspaceId(req));
+    item = await getAuthorizedEvidenceById(req.params.id, req.user!.id, currentWorkspaceId(req));
   } catch (err: any) {
     sendServiceError(res, err);
     return;
@@ -70,9 +71,9 @@ evidenceRouter.get('/:id/file', (req: AuthenticatedRequest, res: Response): void
 
   const stream = fs.createReadStream(filePath);
   stream.pipe(res);
-});
+}));
 
-evidenceRouter.post('/upload', uploadMiddleware.single('file'), (req: AuthenticatedRequest, res: Response): void => {
+evidenceRouter.post('/upload', uploadMiddleware.single('file'), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   if ((req as any).fileValidationError) {
     res.status(400).json({ error: (req as any).fileValidationError });
     return;
@@ -98,7 +99,7 @@ evidenceRouter.post('/upload', uploadMiddleware.single('file'), (req: Authentica
         detectedType = 'test_log';
       }
 
-      const item = createEvidence(
+      const item = await createEvidence(
         {
           taskId: taskId || null,
           originalFilename: file.originalname,
@@ -118,7 +119,7 @@ evidenceRouter.post('/upload', uploadMiddleware.single('file'), (req: Authentica
       res.status(201).json({ evidence: item });
     } else if (externalUrl) {
       // Artifact link
-      const item = createEvidence(
+      const item = await createEvidence(
         {
           taskId: taskId || null,
           originalFilename: 'external_link',
@@ -141,13 +142,13 @@ evidenceRouter.post('/upload', uploadMiddleware.single('file'), (req: Authentica
   } catch (err: any) {
     sendServiceError(res, err);
   }
-});
+}));
 
-evidenceRouter.delete('/:id', (req: AuthenticatedRequest, res: Response): void => {
+evidenceRouter.delete('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    deleteEvidence(req.params.id, req.user!.id, currentWorkspaceId(req));
+    await deleteEvidence(req.params.id, req.user!.id, currentWorkspaceId(req));
     res.json({ message: 'Evidence deleted successfully.' });
   } catch (err: any) {
     sendServiceError(res, err);
   }
-});
+}));

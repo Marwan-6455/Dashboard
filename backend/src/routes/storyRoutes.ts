@@ -1,14 +1,15 @@
 import { Router, Response } from 'express';
 import { StoryService } from '../services/storyService.js';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const storyRouter = Router();
 
 // List story entries
-storyRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+storyRouter.get('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId, category, status } = req.query;
-    const entries = StoryService.getStoryEntries({
+    const entries = await StoryService.getStoryEntries({
       projectId: projectId as string,
       category: category as string,
       status: status as string
@@ -17,12 +18,12 @@ storyRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) 
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Get single story entry
-storyRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+storyRouter.get('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const entry = StoryService.getStoryEntryById(req.params.id);
+    const entry = await StoryService.getStoryEntryById(req.params.id);
     if (!entry) {
       res.status(404).json({ error: 'Story entry not found.' });
       return;
@@ -31,10 +32,10 @@ storyRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Respons
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Create story entry
-storyRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+storyRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { project_id, category, title, summary, body, tags_json, status, related_entries_json, version } = req.body;
     if (!project_id || !category || !title || !summary || !body) {
@@ -43,7 +44,7 @@ storyRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response)
     }
 
     const id = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const entry = StoryService.createStoryEntry({
+    const entry = await StoryService.createStoryEntry({
       id,
       project_id,
       category,
@@ -62,12 +63,12 @@ storyRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response)
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Update story entry
-storyRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+storyRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const entry = StoryService.updateStoryEntry(req.params.id, req.body);
+    const entry = await StoryService.updateStoryEntry(req.params.id, req.body);
     if (!entry) {
       res.status(404).json({ error: 'Story entry not found.' });
       return;
@@ -76,12 +77,12 @@ storyRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Respo
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Approve story entry to Canon
-storyRouter.post('/:id/approve', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+storyRouter.post('/:id/approve', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const entry = StoryService.approveStoryEntry(req.params.id, req.user!.id);
+    const entry = await StoryService.approveStoryEntry(req.params.id, req.user!.id);
     if (!entry) {
       res.status(404).json({ error: 'Story entry not found.' });
       return;
@@ -90,4 +91,4 @@ storyRouter.post('/:id/approve', authMiddleware, (req: AuthenticatedRequest, res
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));

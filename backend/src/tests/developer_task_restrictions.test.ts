@@ -37,7 +37,7 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
 
   let existingTaskId: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     runMigrations(db);
@@ -129,7 +129,7 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
     );
 
     // 8. Seed an Existing Task assigned to dev_joe
-    const initialTask = createTask(
+    const initialTask = await createTask(
       {
         title: 'Initial Physics Engine Task',
         description: 'Verify bullet drop trajectory in corridor scene.',
@@ -191,7 +191,7 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
     expect(res.body.error).toMatch(/Developers cannot create tasks|Developers are not permitted to create tasks/i);
 
     // Direct service call must also reject
-    expect(() => {
+    await expect(
       createTask(
         {
           title: 'Direct Service Rogue Task',
@@ -200,8 +200,8 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
         },
         devJoeId,
         db
-      );
-    }).toThrow(/Developers cannot create tasks|Developers are not permitted to create tasks/i);
+      )
+    ).rejects.toThrow(/Developers cannot create tasks|Developers are not permitted to create tasks/i);
   });
 
   // ---------------------------------------------------------------------------
@@ -519,7 +519,7 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
     expect(resCrossCreate.body.error).toMatch(/not authorized to (create|manage) tasks/i);
 
     // Create a task in Narrative team first
-    const narrativeTask = createTask(
+    const narrativeTask = await createTask(
       {
         title: 'Narrative Dialogue Scripting',
         description: 'Write Chapter 2 dialogue tree',

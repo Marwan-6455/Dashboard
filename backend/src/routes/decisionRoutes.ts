@@ -1,15 +1,16 @@
 import { Router, Response } from 'express';
 import { DecisionService } from '../services/decisionService.js';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const decisionRouter = Router();
 
 // List decisions
-decisionRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+decisionRouter.get('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId, scope, status } = req.query;
     const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-    const decisions = DecisionService.getDecisions({
+    const decisions = await DecisionService.getDecisions({
       workspaceId,
       projectId: projectId as string,
       scope: scope as string,
@@ -19,12 +20,12 @@ decisionRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Respons
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Get single decision
-decisionRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+decisionRouter.get('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const decision = DecisionService.getDecisionById(req.params.id);
+    const decision = await DecisionService.getDecisionById(req.params.id);
     if (!decision) {
       res.status(404).json({ error: 'Decision not found.' });
       return;
@@ -33,10 +34,10 @@ decisionRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Resp
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Create decision (ADR)
-decisionRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+decisionRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { project_id, title, scope, context, options_considered, chosen_approach, reasoning, status, related_tasks_json } = req.body;
     if (!title || !scope || !context || !chosen_approach || !reasoning) {
@@ -48,7 +49,7 @@ decisionRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Respon
     const id = `ADR-${rand}`;
     const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
-    const decision = DecisionService.createDecision({
+    const decision = await DecisionService.createDecision({
       id,
       workspace_id: workspaceId,
       project_id: project_id || null,
@@ -69,12 +70,12 @@ decisionRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Respon
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Update decision
-decisionRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+decisionRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const decision = DecisionService.updateDecision(req.params.id, req.body);
+    const decision = await DecisionService.updateDecision(req.params.id, req.body);
     if (!decision) {
       res.status(404).json({ error: 'Decision not found.' });
       return;
@@ -83,17 +84,17 @@ decisionRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Re
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Supersede decision
-decisionRouter.post('/:id/supersede', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+decisionRouter.post('/:id/supersede', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { newDecisionId } = req.body;
     if (!newDecisionId) {
       res.status(400).json({ error: 'newDecisionId is required to supersede.' });
       return;
     }
-    const ok = DecisionService.supersedeDecision(req.params.id, newDecisionId, req.user!.id);
+    const ok = await DecisionService.supersedeDecision(req.params.id, newDecisionId, req.user!.id);
     if (!ok) {
       res.status(404).json({ error: 'Decision not found.' });
       return;
@@ -102,4 +103,4 @@ decisionRouter.post('/:id/supersede', authMiddleware, (req: AuthenticatedRequest
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));

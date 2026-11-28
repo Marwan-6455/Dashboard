@@ -1,14 +1,15 @@
 import { Router, Response } from 'express';
 import { MarketingService } from '../services/marketingService.js';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const marketingRouter = Router();
 
 // List marketing items
-marketingRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+marketingRouter.get('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { projectId, channel, status } = req.query;
-    const items = MarketingService.getMarketingItems({
+    const items = await MarketingService.getMarketingItems({
       projectId: projectId as string,
       channel: channel as string,
       status: status as string
@@ -17,12 +18,12 @@ marketingRouter.get('/', authMiddleware, (req: AuthenticatedRequest, res: Respon
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Get single item
-marketingRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+marketingRouter.get('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const item = MarketingService.getMarketingItemById(req.params.id);
+    const item = await MarketingService.getMarketingItemById(req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Marketing item not found.' });
       return;
@@ -31,10 +32,10 @@ marketingRouter.get('/:id', authMiddleware, (req: AuthenticatedRequest, res: Res
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Create item
-marketingRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+marketingRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { project_id, campaign, channel, title, copy, creative_asset_ids_json, scheduled_date, status, external_url, deliverables } = req.body;
     if (!project_id || !campaign || !channel || !title || !copy) {
@@ -43,7 +44,7 @@ marketingRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Respo
     }
 
     const id = `mkt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const item = MarketingService.createMarketingItem({
+    const item = await MarketingService.createMarketingItem({
       id,
       project_id,
       campaign,
@@ -62,12 +63,12 @@ marketingRouter.post('/', authMiddleware, (req: AuthenticatedRequest, res: Respo
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));
 
 // Update item
-marketingRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+marketingRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const item = MarketingService.updateMarketingItem(req.params.id, req.body);
+    const item = await MarketingService.updateMarketingItem(req.params.id, req.body);
     if (!item) {
       res.status(404).json({ error: 'Marketing item not found.' });
       return;
@@ -76,4 +77,4 @@ marketingRouter.patch('/:id', authMiddleware, (req: AuthenticatedRequest, res: R
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
-});
+}));

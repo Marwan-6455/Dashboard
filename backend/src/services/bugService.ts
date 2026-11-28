@@ -72,7 +72,7 @@ export class BugService {
     return row || null;
   }
 
-  static createBug(data: Omit<Bug, 'created_at' | 'updated_at'>): Bug {
+  static async createBug(data: Omit<Bug, 'created_at' | 'updated_at'>): Promise<Bug> {
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -108,13 +108,13 @@ export class BugService {
       now
     );
 
-    return this.getBugById(data.id)!;
+    return (await this.getBugById(data.id))!;
   }
 
-  static updateBug(id: string, updates: Partial<Bug>): Bug | null {
+  static async updateBug(id: string, updates: Partial<Bug>): Promise<Bug | null> {
     const db = getDb();
     const now = new Date().toISOString();
-    const existing = this.getBugById(id);
+    const existing = await this.getBugById(id);
     if (!existing) return null;
 
     db.prepare(`
@@ -156,7 +156,7 @@ export class BugService {
       id
     );
 
-    return this.getBugById(id);
+    return await this.getBugById(id);
   }
 
   /**
@@ -164,10 +164,10 @@ export class BugService {
    * A developer marking a bug as "Fixed" does NOT verify it.
    * Only authorized QA / Reviewers can mark it "Verified" or reopen it if testing fails.
    */
-  static verifyBug(id: string, verifiedByUserId: string, passed: boolean, notes?: string): Bug | null {
+  static async verifyBug(id: string, verifiedByUserId: string, passed: boolean, notes?: string): Promise<Bug | null> {
     const db = getDb();
     const now = new Date().toISOString();
-    const existing = this.getBugById(id);
+    const existing = await this.getBugById(id);
     if (!existing) return null;
 
     if (passed) {
@@ -193,7 +193,7 @@ export class BugService {
       `).run(verifiedByUserId, now, notes ? `QA Verification Failed: ${notes}` : 'Verification failed in QA retest', now, id);
     }
 
-    return this.getBugById(id);
+    return await this.getBugById(id);
   }
 
   static getTriageSummary(projectId?: string): {

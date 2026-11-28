@@ -37,7 +37,7 @@ export class MarketingService {
     return (db.prepare('SELECT * FROM marketing_items WHERE id = ?').get(id) as unknown as MarketingItem) || null;
   }
 
-  static createMarketingItem(data: Omit<MarketingItem, 'created_at'>): MarketingItem {
+  static async createMarketingItem(data: Omit<MarketingItem, 'created_at'>): Promise<MarketingItem> {
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -62,12 +62,12 @@ export class MarketingService {
       now
     );
 
-    return this.getMarketingItemById(data.id)!;
+    return (await this.getMarketingItemById(data.id))!;
   }
 
-  static updateMarketingItem(id: string, updates: Partial<MarketingItem>): MarketingItem | null {
+  static async updateMarketingItem(id: string, updates: Partial<MarketingItem>): Promise<MarketingItem | null> {
     const db = getDb();
-    const existing = this.getMarketingItemById(id);
+    const existing = await this.getMarketingItemById(id);
     if (!existing) return null;
 
     db.prepare(`
@@ -95,6 +95,6 @@ export class MarketingService {
       id
     );
 
-    return this.getMarketingItemById(id);
+    return await this.getMarketingItemById(id);
   }
 }

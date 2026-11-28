@@ -2,11 +2,12 @@ import { Router, Response } from 'express';
 import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware, requireRole } from '../middleware/auth.js';
 import { seedDatabase } from '../db/seed.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const settingsRouter = Router();
 
 // Health check endpoint (public)
-settingsRouter.get('/health', (_req, res: Response): void => {
+settingsRouter.get('/health', asyncHandler(async (_req, res: Response): Promise<void> => {
   try {
     const db = getDb();
     const row = db.prepare('SELECT 1 as alive').get() as { alive: number };
@@ -21,21 +22,21 @@ settingsRouter.get('/health', (_req, res: Response): void => {
   } catch (err: any) {
     res.status(500).json({ status: 'unhealthy', error: err.message });
   }
-});
+}));
 
 settingsRouter.use(authMiddleware);
 
 // Get completion gate settings
-settingsRouter.get('/gates', (_req: AuthenticatedRequest, res: Response): void => {
+settingsRouter.get('/gates', asyncHandler(async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const stmt = db.prepare('SELECT value_json FROM settings WHERE key = ?');
   const row = stmt.get('completion_gates') as { value_json: string } | undefined;
   const config = row ? JSON.parse(row.value_json) : {};
   res.json({ completionGates: config });
-});
+}));
 
 // Update completion gate settings (admin only)
-settingsRouter.patch('/gates', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+settingsRouter.patch('/gates', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const now = new Date().toISOString();
   const currentStmt = db.prepare('SELECT value_json FROM settings WHERE key = ?');
@@ -54,10 +55,10 @@ settingsRouter.patch('/gates', requireRole(['admin']), (req: AuthenticatedReques
   `).run(JSON.stringify(updated), now);
 
   res.json({ completionGates: updated });
-});
+}));
 
 // Reseed database safely (admin only)
-settingsRouter.post('/reseed', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+settingsRouter.post('/reseed', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { confirm } = req.body;
   if (confirm !== 'RESET_TERMINAL_6') {
     res.status(400).json({
@@ -86,7 +87,7 @@ settingsRouter.post('/reseed', requireRole(['admin']), (req: AuthenticatedReques
     DELETE FROM _migrations;
   `);
 
-  seedDatabase(db);
+  await seedDatabase(db);
 
   res.json({ message: 'Database reset and successfully reseeded with Terminal 6 initial demo data.' });
-});
+}));

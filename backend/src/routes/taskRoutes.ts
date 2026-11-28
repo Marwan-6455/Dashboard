@@ -18,13 +18,14 @@ import { linkChangesetToTask, recordChangeset, unlinkChangesetFromTask } from '.
 import { evaluateCompletionGates } from '../services/gateService.js';
 import { extendTaskDeadline, exemptTaskDeadline } from '../services/strikeService.js';
 import { TaskAuthService } from '../services/taskAuthService.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const taskRouter = Router();
 
 taskRouter.use(authMiddleware);
 taskRouter.use(checkWorkspaceSuspension);
 
-taskRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const {
     status,
     ownerId,
@@ -44,7 +45,7 @@ taskRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
   // By default scope to user's active workspace, or allow explicit override if authorized
   const effectiveWorkspaceId = (workspaceId as string) || req.user?.workspace_id || 'ws_cindermarch';
 
-  const tasks = getTasks({
+  const tasks = await getTasks({
     status: status as string,
     ownerId: ownerId as string,
     reviewerId: reviewerId as string,
@@ -61,25 +62,25 @@ taskRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
   });
 
   res.json({ tasks });
-});
+}));
 
-taskRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
-  const task = getTaskById(req.params.id);
+taskRouter.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const task = await getTaskById(req.params.id);
   if (!task) {
     res.status(404).json({ error: `Task ${req.params.id} not found.` });
     return;
   }
   res.json({ task });
-});
+}));
 
-taskRouter.get('/:id/gates', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.get('/:id/gates', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const gateStatus = evaluateCompletionGates(req.params.id);
+    const gateStatus = await evaluateCompletionGates(req.params.id);
     res.json({ gateStatus });
   } catch (err: any) {
     res.status(404).json({ error: err.message });
   }
-});
+}));
 
 const createTaskSchema = z.object({
   title: z.string().min(3, 'Title must be at least 3 characters'),
@@ -99,7 +100,7 @@ const createTaskSchema = z.object({
   acceptanceCriteria: z.array(z.string()).optional()
 });
 
-taskRouter.post('/', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const parseResult = createTaskSchema.safeParse(req.body);
   if (!parseResult.success) {
     res.status(400).json({ error: parseResult.error.errors[0].message });
@@ -112,46 +113,46 @@ taskRouter.post('/', (req: AuthenticatedRequest, res: Response): void => {
   };
 
   try {
-    const task = createTask(taskData, req.user!.id);
+    const task = await createTask(taskData, req.user!.id);
     res.status(201).json({ task });
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }
-});
+}));
 
-taskRouter.patch('/:id', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const updated = updateTask(req.params.id, req.body, req.user!.id);
+    const updated = await updateTask(req.params.id, req.body, req.user!.id);
     res.json({ task: updated });
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }
-});
+}));
 
-taskRouter.delete('/:id', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.delete('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    deleteTask(req.params.id, req.user!.id);
+    await deleteTask(req.params.id, req.user!.id);
     res.json({ success: true, message: `Task ${req.params.id} deleted successfully.` });
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }
-});
+}));
 
-taskRouter.post('/request', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/request', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { title, description, teamId, projectId, reason } = req.body;
   if (!title || !description) {
     res.status(400).json({ error: 'Title and description are required.' });
     return;
   }
   try {
-    const result = requestNewTask(req.user!.id, { title, description, teamId, projectId, reason });
+    const result = await requestNewTask(req.user!.id, { title, description, teamId, projectId, reason });
     res.status(201).json(result);
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }
-});
+}));
 
-taskRouter.patch('/:id/status', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.patch('/:id/status', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { status } = req.body;
   if (!status) {
     res.status(400).json({ error: 'Status is required.' });
@@ -159,7 +160,7 @@ taskRouter.patch('/:id/status', (req: AuthenticatedRequest, res: Response): void
   }
 
   try {
-    const updated = updateTaskStatus(req.params.id, status, req.user!.id);
+    const updated = await updateTaskStatus(req.params.id, status, req.user!.id);
     res.json({ task: updated });
   } catch (err: any) {
     if (err.statusCode === 422) {
@@ -171,9 +172,9 @@ taskRouter.patch('/:id/status', (req: AuthenticatedRequest, res: Response): void
     }
     res.status(err.statusCode || 400).json({ error: err.message });
   }
-});
+}));
 
-taskRouter.post('/:id/criteria', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/:id/criteria', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { title } = req.body;
   if (!title || !title.trim()) {
     res.status(400).json({ error: 'Acceptance criterion title is required.' });
@@ -181,45 +182,45 @@ taskRouter.post('/:id/criteria', (req: AuthenticatedRequest, res: Response): voi
   }
 
   try {
-    const criterion = addAcceptanceCriterion(req.params.id, title, req.user!.id);
+    const criterion = await addAcceptanceCriterion(req.params.id, title, req.user!.id);
     res.status(201).json({ criterion });
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }
-});
+}));
 
-taskRouter.patch('/:id/criteria/:critId', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.patch('/:id/criteria/:critId', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { isSatisfied } = req.body;
   if (isSatisfied === undefined) {
     res.status(400).json({ error: 'isSatisfied boolean is required.' });
     return;
   }
 
-  const updated = toggleAcceptanceCriterion(req.params.critId, !!isSatisfied, req.user!.id);
+  const updated = await toggleAcceptanceCriterion(req.params.critId, !!isSatisfied, req.user!.id);
   res.json({ criterion: updated });
-});
+}));
 
-taskRouter.post('/:id/comments', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/:id/comments', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { content } = req.body;
   if (!content || !content.trim()) {
     res.status(400).json({ error: 'Comment content cannot be empty.' });
     return;
   }
 
-  const comment = addComment(req.params.id, req.user!.id, content);
+  const comment = await addComment(req.params.id, req.user!.id, content);
   res.status(201).json({ comment });
-});
+}));
 
-taskRouter.post('/:id/changesets', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/:id/changesets', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { changesetId, rawChangesetId, comment, author, branch, repositoryId } = req.body;
 
   try {
     if (changesetId) {
       // Existing changeset UUID linking
-      linkChangesetToTask(req.params.id, changesetId, req.user!.id);
+      await linkChangesetToTask(req.params.id, changesetId, req.user!.id);
     } else if (rawChangesetId && comment && author) {
       // Record new manual changeset and link
-      recordChangeset(
+      await recordChangeset(
         {
           repositoryId,
           changesetId: rawChangesetId,
@@ -235,25 +236,25 @@ taskRouter.post('/:id/changesets', (req: AuthenticatedRequest, res: Response): v
       return;
     }
 
-    const task = getTaskById(req.params.id);
+    const task = await getTaskById(req.params.id);
     res.json({ task });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
-taskRouter.delete('/:id/changesets/:changesetId', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.delete('/:id/changesets/:changesetId', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    unlinkChangesetFromTask(req.params.id, req.params.changesetId, req.user!.id);
-    const task = getTaskById(req.params.id);
+    await unlinkChangesetFromTask(req.params.id, req.params.changesetId, req.user!.id);
+    const task = await getTaskById(req.params.id);
     res.json({ task });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/tasks/:id/request-extension (Permitted for assigned developers)
-taskRouter.post('/:id/request-extension', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/:id/request-extension', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { requestedDeadline, reason } = req.body;
   if (!requestedDeadline || !reason || !reason.trim()) {
     res.status(400).json({ error: 'Both requestedDeadline and a documented reason are required.' });
@@ -261,15 +262,15 @@ taskRouter.post('/:id/request-extension', (req: AuthenticatedRequest, res: Respo
   }
 
   try {
-    const result = requestDeadlineExtension(req.params.id, req.user!.id, requestedDeadline, reason);
+    const result = await requestDeadlineExtension(req.params.id, req.user!.id, requestedDeadline, reason);
     res.json(result);
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/tasks/:id/extend-deadline (Managers and Admins only)
-taskRouter.post('/:id/extend-deadline', (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/:id/extend-deadline', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const newDeadline = req.body.newDeadline || req.body.extendedDeadline;
   const { reason } = req.body;
   if (!newDeadline || !reason) {
@@ -277,13 +278,13 @@ taskRouter.post('/:id/extend-deadline', (req: AuthenticatedRequest, res: Respons
     return;
   }
 
-  const existing = getTaskById(req.params.id);
+  const existing = await getTaskById(req.params.id);
   if (!existing) {
     res.status(404).json({ error: `Task ${req.params.id} not found.` });
     return;
   }
 
-  const perms = TaskAuthService.getPermissions(req.user!.id, existing.workspace_id || 'ws_cindermarch');
+  const perms = await TaskAuthService.getPermissions(req.user!.id, existing.workspace_id || 'ws_cindermarch');
   if (perms.isDeveloper) {
     res.status(403).json({ error: 'Access denied: Developers cannot directly change task deadlines. Please submit an extension request.' });
     return;
@@ -295,15 +296,15 @@ taskRouter.post('/:id/extend-deadline', (req: AuthenticatedRequest, res: Respons
   }
 
   try {
-    const updated = extendTaskDeadline(req.params.id, req.user!.id, newDeadline, reason);
+    const updated = await extendTaskDeadline(req.params.id, req.user!.id, newDeadline, reason);
     res.json({ success: true, task: updated });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/tasks/:id/exempt-deadline (Admin/Owner only)
-taskRouter.post('/:id/exempt-deadline', requireRole(['admin']), (req: AuthenticatedRequest, res: Response): void => {
+taskRouter.post('/:id/exempt-deadline', requireRole(['admin']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { reason } = req.body;
   if (!reason) {
     res.status(400).json({ error: 'A documented reason is required to exempt a task deadline.' });
@@ -311,9 +312,9 @@ taskRouter.post('/:id/exempt-deadline', requireRole(['admin']), (req: Authentica
   }
 
   try {
-    const updated = exemptTaskDeadline(req.params.id, req.user!.id, reason);
+    const updated = await exemptTaskDeadline(req.params.id, req.user!.id, reason);
     res.json({ success: true, task: updated });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));

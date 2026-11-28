@@ -3,13 +3,14 @@ import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const teamRouter = Router();
 
 teamRouter.use(authMiddleware);
 
 // GET /api/team or /api/teams: Returns the 6 teams with members & workloads, plus all studio members
-teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
+teamRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
@@ -157,10 +158,10 @@ teamRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
   }));
 
   res.json({ teams, users });
-});
+}));
 
 // POST /api/team/teams: Dynamically add a new team to workspace
-teamRouter.post('/teams', (req: AuthenticatedRequest, res: Response): void => {
+teamRouter.post('/teams', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
@@ -211,10 +212,10 @@ teamRouter.post('/teams', (req: AuthenticatedRequest, res: Response): void => {
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to create team. Ensure slug is unique.' });
   }
-});
+}));
 
 // GET /api/team/:id (handles both team detail and user profile)
-teamRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
+teamRouter.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const targetId = req.params.id;
@@ -367,10 +368,10 @@ teamRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
       recentActivities: activities
     }
   });
-});
+}));
 
 // POST /api/team/:id/members: Add member to team
-teamRouter.post('/:id/members', (req: AuthenticatedRequest, res: Response): void => {
+teamRouter.post('/:id/members', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const teamId = req.params.id;
@@ -419,10 +420,10 @@ teamRouter.post('/:id/members', (req: AuthenticatedRequest, res: Response): void
   }
 
   res.json({ success: true, message: `Member assigned to ${team.name} as ${teamMemberRole}.` });
-});
+}));
 
 // DELETE /api/team/:id/members/:userId: Remove member from team
-teamRouter.delete('/:id/members/:userId', (req: AuthenticatedRequest, res: Response): void => {
+teamRouter.delete('/:id/members/:userId', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const teamId = req.params.id;
@@ -450,10 +451,10 @@ teamRouter.delete('/:id/members/:userId', (req: AuthenticatedRequest, res: Respo
   }
 
   res.json({ success: true, message: `Member removed from ${team.name}.` });
-});
+}));
 
 // PATCH /api/team/:id: Update team or update user profile
-teamRouter.patch('/:id', (req: AuthenticatedRequest, res: Response): void => {
+teamRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const targetId = req.params.id;
@@ -540,4 +541,4 @@ teamRouter.patch('/:id', (req: AuthenticatedRequest, res: Response): void => {
       roles: JSON.parse(updated.roles || '[]')
     }
   });
-});
+}));

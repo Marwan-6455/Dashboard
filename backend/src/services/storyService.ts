@@ -47,7 +47,7 @@ export class StoryService {
     return row || null;
   }
 
-  static createStoryEntry(data: Omit<StoryBibleEntry, 'created_at' | 'updated_at'>): StoryBibleEntry {
+  static async createStoryEntry(data: Omit<StoryBibleEntry, 'created_at' | 'updated_at'>): Promise<StoryBibleEntry> {
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -73,13 +73,13 @@ export class StoryService {
       now
     );
 
-    return this.getStoryEntryById(data.id)!;
+    return (await this.getStoryEntryById(data.id))!;
   }
 
-  static updateStoryEntry(id: string, updates: Partial<StoryBibleEntry>): StoryBibleEntry | null {
+  static async updateStoryEntry(id: string, updates: Partial<StoryBibleEntry>): Promise<StoryBibleEntry | null> {
     const db = getDb();
     const now = new Date().toISOString();
-    const existing = this.getStoryEntryById(id);
+    const existing = await this.getStoryEntryById(id);
     if (!existing) return null;
 
     db.prepare(`
@@ -109,10 +109,10 @@ export class StoryService {
       id
     );
 
-    return this.getStoryEntryById(id);
+    return await this.getStoryEntryById(id);
   }
 
-  static approveStoryEntry(id: string, approverId: string): StoryBibleEntry | null {
+  static async approveStoryEntry(id: string, approverId: string): Promise<StoryBibleEntry | null> {
     const db = getDb();
     const now = new Date().toISOString();
     db.prepare(`
@@ -123,6 +123,6 @@ export class StoryService {
       WHERE id = ?
     `).run(approverId, now, id);
 
-    return this.getStoryEntryById(id);
+    return await this.getStoryEntryById(id);
   }
 }

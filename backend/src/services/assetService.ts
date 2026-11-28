@@ -67,7 +67,7 @@ export class AssetService {
     return row || null;
   }
 
-  static createAsset(data: Omit<Asset, 'created_at' | 'updated_at'>): Asset {
+  static async createAsset(data: Omit<Asset, 'created_at' | 'updated_at'>): Promise<Asset> {
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -98,13 +98,13 @@ export class AssetService {
       now
     );
 
-    return this.getAssetById(data.id)!;
+    return (await this.getAssetById(data.id))!;
   }
 
-  static updateAsset(id: string, updates: Partial<Asset>): Asset | null {
+  static async updateAsset(id: string, updates: Partial<Asset>): Promise<Asset | null> {
     const db = getDb();
     const now = new Date().toISOString();
-    const existing = this.getAssetById(id);
+    const existing = await this.getAssetById(id);
     if (!existing) return null;
 
     db.prepare(`
@@ -140,10 +140,10 @@ export class AssetService {
       id
     );
 
-    return this.getAssetById(id);
+    return await this.getAssetById(id);
   }
 
-  static updateAssetStatus(id: string, status: AssetStatus, pipelineStage?: string): Asset | null {
+  static async updateAssetStatus(id: string, status: AssetStatus, pipelineStage?: string): Promise<Asset | null> {
     const db = getDb();
     const now = new Date().toISOString();
     db.prepare(`
@@ -154,6 +154,6 @@ export class AssetService {
       WHERE id = ?
     `).run(status, pipelineStage || null, now, id);
 
-    return this.getAssetById(id);
+    return await this.getAssetById(id);
   }
 }

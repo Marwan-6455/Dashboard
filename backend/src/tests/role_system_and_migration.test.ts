@@ -97,9 +97,9 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
   // A. DATABASE MIGRATION & TEAM MANAGER ROLE CONSTRAINT FIX
   // ---------------------------------------------------------------------------
   describe('Database Check Constraint & Team Manager Role Repair', () => {
-    it('successfully assigns the team_manager role without CHECK constraint failure', () => {
+    it('successfully assigns the team_manager role without CHECK constraint failure', async () => {
       // Execute change role to team_manager
-      const res = AdminService.changeMemberRole({
+      const res = await AdminService.changeMemberRole({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: dev1Id,
@@ -125,9 +125,9 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       expect(details.newRole).toBe('team_manager');
     });
 
-    it('supports canonical roles: developer, reviewer, team_member, team_manager', () => {
+    it('supports canonical roles: developer, reviewer, team_member, team_manager', async () => {
       // 1. Change to reviewer
-      AdminService.changeMemberRole({
+      await AdminService.changeMemberRole({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: dev1Id,
@@ -137,7 +137,7 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       expect(m.role).toBe('reviewer');
 
       // 2. Change to team_member
-      AdminService.changeMemberRole({
+      await AdminService.changeMemberRole({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: dev1Id,
@@ -147,7 +147,7 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       expect(m.role).toBe('team_member');
 
       // 3. Change to developer
-      AdminService.changeMemberRole({
+      await AdminService.changeMemberRole({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: dev1Id,
@@ -188,7 +188,7 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       expect(sa2.success).toBe(true);
 
       // Verify overview displays 2 used slots and 0 available slots
-      const overview = AdminService.getAdminOverview('ws_cindermarch', ownerId);
+      const overview = await AdminService.getAdminOverview('ws_cindermarch', ownerId);
       expect(overview.superAdminSlots.usedSlots).toBe(2);
       expect(overview.superAdminSlots.availableSlots).toBe(0);
       expect(overview.superAdmins).toHaveLength(2);
@@ -224,24 +224,24 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
 
     it('prohibits demoting, suspending, or revoking the Primary Owner account', async () => {
       // Cannot demote Primary Owner
-      expect(() => {
+      await expect(
         AdminService.changeMemberRole({
           workspaceId: 'ws_cindermarch',
           actorId: ownerId,
           targetUserId: ownerId,
           newRole: 'developer'
-        });
-      }).toThrow(/Cannot change the role of the Primary Owner|Apex Authority/);
+        })
+      ).rejects.toThrow(/Cannot change the role of the Primary Owner|Apex Authority/);
 
       // Cannot suspend Primary Owner
-      expect(() => {
+      await expect(
         AdminService.suspendMember({
           workspaceId: 'ws_cindermarch',
           actorId: ownerId,
           targetUserId: ownerId,
           reason: 'Test suspension attempt'
-        });
-      }).toThrow(/Primary Owner account cannot be suspended/);
+        })
+      ).rejects.toThrow(/Primary Owner account cannot be suspended/);
 
       // Cannot revoke Primary Owner
       await expect(
@@ -301,7 +301,7 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
 
     it('denies team managers from promoting themselves or other members', async () => {
       // Elevate dev1 to team manager
-      AdminService.changeMemberRole({
+      await AdminService.changeMemberRole({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: dev1Id,
@@ -348,7 +348,7 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
 
     it('denies access when member is suspended', async () => {
       // Suspend dev1
-      AdminService.suspendMember({
+      await AdminService.suspendMember({
         workspaceId: 'ws_cindermarch',
         actorId: ownerId,
         targetUserId: dev1Id,

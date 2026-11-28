@@ -3,6 +3,7 @@ import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { AdminService } from '../services/adminService.js';
 import { UserRole } from '../types/index.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const adminRouter = Router();
 
@@ -55,18 +56,18 @@ function requireAdminAccess(req: AuthenticatedRequest, res: Response, next: () =
 adminRouter.use(requireAdminAccess);
 
 // GET /api/admin/overview
-adminRouter.get('/overview', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.get('/overview', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   try {
-    const overview = AdminService.getAdminOverview(workspaceId, req.user!.id);
+    const overview = await AdminService.getAdminOverview(workspaceId, req.user!.id);
     res.json(overview);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 // GET /api/admin/members (full searchable directory with roles and teams)
-adminRouter.get('/members', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.get('/members', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const { search, role, status, teamId } = req.query;
@@ -150,10 +151,10 @@ adminRouter.get('/members', (req: AuthenticatedRequest, res: Response): void => 
   }
 
   res.json({ members });
-});
+}));
 
 // POST /api/admin/super-admins/appoint (Primary Owner only, capped at 2)
-adminRouter.post('/super-admins/appoint', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+adminRouter.post('/super-admins/appoint', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const { targetUserId, reason } = req.body;
 
@@ -176,10 +177,10 @@ adminRouter.post('/super-admins/appoint', async (req: AuthenticatedRequest, res:
       : 400;
     res.status(status).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/admin/super-admins/revoke (Primary Owner only)
-adminRouter.post('/super-admins/revoke', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+adminRouter.post('/super-admins/revoke', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const { targetUserId, reason } = req.body;
 
@@ -202,10 +203,10 @@ adminRouter.post('/super-admins/revoke', async (req: AuthenticatedRequest, res: 
       : 400;
     res.status(status).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/admin/members/:id/role
-adminRouter.post('/members/:id/role', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/members/:id/role', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const targetUserId = req.params.id;
   const { role } = req.body;
@@ -216,7 +217,7 @@ adminRouter.post('/members/:id/role', (req: AuthenticatedRequest, res: Response)
   }
 
   try {
-    const result = AdminService.changeMemberRole({
+    const result = await AdminService.changeMemberRole({
       workspaceId,
       actorId: req.user!.id,
       targetUserId,
@@ -226,10 +227,10 @@ adminRouter.post('/members/:id/role', (req: AuthenticatedRequest, res: Response)
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/admin/members/:id/suspend
-adminRouter.post('/members/:id/suspend', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/members/:id/suspend', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const targetUserId = req.params.id;
   const { reason } = req.body;
@@ -240,7 +241,7 @@ adminRouter.post('/members/:id/suspend', (req: AuthenticatedRequest, res: Respon
   }
 
   try {
-    const result = AdminService.suspendMember({
+    const result = await AdminService.suspendMember({
       workspaceId,
       actorId: req.user!.id,
       targetUserId,
@@ -251,10 +252,10 @@ adminRouter.post('/members/:id/suspend', (req: AuthenticatedRequest, res: Respon
     const status = err.message.includes('Access denied') ? 403 : 400;
     res.status(status).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/admin/members/:id/reinstate
-adminRouter.post('/members/:id/reinstate', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/members/:id/reinstate', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const targetUserId = req.params.id;
   const { reason } = req.body;
@@ -265,7 +266,7 @@ adminRouter.post('/members/:id/reinstate', (req: AuthenticatedRequest, res: Resp
   }
 
   try {
-    const result = AdminService.reinstateMember({
+    const result = await AdminService.reinstateMember({
       workspaceId,
       actorId: req.user!.id,
       targetUserId,
@@ -276,10 +277,10 @@ adminRouter.post('/members/:id/reinstate', (req: AuthenticatedRequest, res: Resp
     const status = err.message.includes('Access denied') ? 403 : 400;
     res.status(status).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/admin/members/:id/reassign-tasks
-adminRouter.post('/members/:id/reassign-tasks', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/members/:id/reassign-tasks', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const fromUserId = req.params.id;
   const { toUserId, reason } = req.body;
@@ -290,7 +291,7 @@ adminRouter.post('/members/:id/reassign-tasks', (req: AuthenticatedRequest, res:
   }
 
   try {
-    const result = AdminService.reassignTasks({
+    const result = await AdminService.reassignTasks({
       workspaceId,
       actorId: req.user!.id,
       fromUserId,
@@ -301,10 +302,10 @@ adminRouter.post('/members/:id/reassign-tasks', (req: AuthenticatedRequest, res:
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 // GET /api/admin/pending-approvals
-adminRouter.get('/pending-approvals', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.get('/pending-approvals', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const db = getDb();
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
@@ -317,16 +318,16 @@ adminRouter.get('/pending-approvals', (req: AuthenticatedRequest, res: Response)
   `).all(workspaceId);
 
   res.json({ pendingMembers: rows });
-});
+}));
 
 // POST /api/admin/pending-approvals/:id/approve
-adminRouter.post('/pending-approvals/:id/approve', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/pending-approvals/:id/approve', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const userId = req.params.id;
   const { role, teamId } = req.body;
 
   try {
-    const result = AdminService.approveMembership({
+    const result = await AdminService.approveMembership({
       workspaceId,
       actorId: req.user!.id,
       userId,
@@ -337,16 +338,16 @@ adminRouter.post('/pending-approvals/:id/approve', (req: AuthenticatedRequest, r
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 // POST /api/admin/pending-approvals/:id/reject
-adminRouter.post('/pending-approvals/:id/reject', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.post('/pending-approvals/:id/reject', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const userId = req.params.id;
   const { reason } = req.body;
 
   try {
-    const result = AdminService.rejectMembership({
+    const result = await AdminService.rejectMembership({
       workspaceId,
       actorId: req.user!.id,
       userId,
@@ -356,10 +357,10 @@ adminRouter.post('/pending-approvals/:id/reject', (req: AuthenticatedRequest, re
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));
 
 // GET /api/admin/audit-log
-adminRouter.get('/audit-log', (req: AuthenticatedRequest, res: Response): void => {
+adminRouter.get('/audit-log', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
   const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
@@ -367,7 +368,7 @@ adminRouter.get('/audit-log', (req: AuthenticatedRequest, res: Response): void =
   const search = req.query.search as string | undefined;
 
   try {
-    const result = AdminService.getAuditLog({
+    const result = await AdminService.getAuditLog({
       workspaceId,
       limit,
       offset,
@@ -378,4 +379,4 @@ adminRouter.get('/audit-log', (req: AuthenticatedRequest, res: Response): void =
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+}));

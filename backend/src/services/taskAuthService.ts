@@ -101,13 +101,13 @@ export class TaskAuthService {
   /**
    * Verify whether actor can create a task
    */
-  static verifyCanCreateTask(
+  static async verifyCanCreateTask(
     actorId: string,
     taskData: { teamId?: string | null; projectId?: string | null; workspaceId?: string | null; ownerId?: string | null },
     db = getDb()
-  ): { allowed: boolean; statusCode?: number; error?: string } {
+  ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = taskData.workspaceId || 'ws_cindermarch';
-    const perms = this.getPermissions(actorId, wsId, db);
+    const perms = await this.getPermissions(actorId, wsId, db);
 
     if (perms.isDeveloper) {
       return {
@@ -153,14 +153,14 @@ export class TaskAuthService {
   /**
    * Verify whether actor can edit a task definition, priority, deadline, or assignment
    */
-  static verifyCanEditTask(
+  static async verifyCanEditTask(
     actorId: string,
     existingTask: any,
     updates: any,
     db = getDb()
-  ): { allowed: boolean; statusCode?: number; error?: string } {
+  ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = existingTask.workspace_id || 'ws_cindermarch';
-    const perms = this.getPermissions(actorId, wsId, db);
+    const perms = await this.getPermissions(actorId, wsId, db);
 
     const protectedDefinitionFields = [
       'title',
@@ -261,13 +261,13 @@ export class TaskAuthService {
   /**
    * Verify whether actor can delete a task
    */
-  static verifyCanDeleteTask(
+  static async verifyCanDeleteTask(
     actorId: string,
     existingTask: any,
     db = getDb()
-  ): { allowed: boolean; statusCode?: number; error?: string } {
+  ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = existingTask.workspace_id || 'ws_cindermarch';
-    const perms = this.getPermissions(actorId, wsId, db);
+    const perms = await this.getPermissions(actorId, wsId, db);
 
     if (perms.isDeveloper) {
       return {

@@ -16,7 +16,7 @@ export const DEFAULT_REVIEW_CHECKLIST: ReviewChecklistItem[] = [
   { id: 'chk_integration', label: 'Integration requirements & dependencies satisfied', passed: false }
 ];
 
-export function createReviewRequest(
+export async function createReviewRequest(
   data: {
     taskId: string;
     developerId: string;
@@ -26,7 +26,7 @@ export function createReviewRequest(
   },
   requesterId: string,
   db = getDb()
-): Review {
+): Promise<Review> {
   // Check self-review restriction on creation
   if (data.reviewerId === data.developerId) {
     throw new Error('Self-review violation: A developer cannot be assigned to review their own work.');
@@ -60,7 +60,7 @@ export function createReviewRequest(
     db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run('Ready for Review', now, data.taskId);
   }
 
-  recordActivity(
+  await recordActivity(
     requesterId,
     'review_requested',
     data.taskId,
@@ -71,7 +71,7 @@ export function createReviewRequest(
     db
   );
 
-  createNotification(
+  await createNotification(
     data.reviewerId,
     'review_requested',
     'Review Requested',
@@ -95,7 +95,7 @@ export function createReviewRequest(
   };
 }
 
-export function submitReviewDecision(
+export async function submitReviewDecision(
   reviewId: string,
   data: {
     decision: ReviewDecision;
@@ -105,7 +105,7 @@ export function submitReviewDecision(
   },
   reviewerId: string,
   db = getDb()
-): any {
+): Promise<any> {
   const getStmt = db.prepare('SELECT * FROM reviews WHERE id = ?');
   const review = getStmt.get(reviewId) as any;
 
@@ -180,7 +180,7 @@ export function submitReviewDecision(
       ? 'changes_requested'
       : 'review_rejected';
 
-  recordActivity(
+  await recordActivity(
     reviewerId,
     actionName,
     review.task_id,
@@ -191,7 +191,7 @@ export function submitReviewDecision(
     db
   );
 
-  createNotification(
+  await createNotification(
     review.developer_id,
     'review_decision',
     `Review ${data.decision}`,
@@ -200,7 +200,7 @@ export function submitReviewDecision(
     db
   );
 
-  return getReviewById(reviewId, db);
+  return await getReviewById(reviewId, db);
 }
 
 export function getReviews(

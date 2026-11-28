@@ -47,25 +47,25 @@ describe('Completion Gates & Verification Logic', () => {
     );
   });
 
-  it('rejects completion if task has NO acceptance criteria', () => {
+  it('rejects completion if task has NO acceptance criteria', async () => {
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
       VALUES ('T6-ENG-101', 'Test Task', 'Description', 'terminal-6', 'usr_yehia', 'usr_lead', 'P1', 'In Progress', 'usr_lead', ?, ?)
     `).run(now, now);
 
-    const gateStatus = evaluateCompletionGates('T6-ENG-101', db);
+    const gateStatus = await evaluateCompletionGates('T6-ENG-101', db);
     expect(gateStatus.passed).toBe(false);
     expect(gateStatus.gates.acceptanceCriteria.passed).toBe(false);
     expect(gateStatus.reasons.some((r) => r.includes('acceptance criteria'))).toBe(true);
 
     // Attempting to change status via task service must throw
-    expect(() => {
-      updateTaskStatus('T6-ENG-101', 'Verified Complete', 'usr_lead', db);
-    }).toThrow(/cannot be marked Verified Complete/);
+    await expect(
+      updateTaskStatus('T6-ENG-101', 'Verified Complete', 'usr_lead', db)
+    ).rejects.toThrow(/cannot be marked Verified Complete/);
   });
 
-  it('rejects completion if acceptance criteria are unsatisfied', () => {
+  it('rejects completion if acceptance criteria are unsatisfied', async () => {
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
@@ -77,14 +77,14 @@ describe('Completion Gates & Verification Logic', () => {
       VALUES ('tac_1', 'T6-ENG-102', 'Criterion 1', 0, ?)
     `).run(now);
 
-    const gateStatus = evaluateCompletionGates('T6-ENG-102', db);
+    const gateStatus = await evaluateCompletionGates('T6-ENG-102', db);
     expect(gateStatus.passed).toBe(false);
     expect(gateStatus.gates.acceptanceCriteria.passed).toBe(false);
     expect(gateStatus.gates.acceptanceCriteria.satisfied).toBe(0);
     expect(gateStatus.gates.acceptanceCriteria.total).toBe(1);
   });
 
-  it('rejects completion if SELF-APPROVAL was attempted by the task owner', () => {
+  it('rejects completion if SELF-APPROVAL was attempted by the task owner', async () => {
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
@@ -125,14 +125,14 @@ describe('Completion Gates & Verification Logic', () => {
       VALUES ('rev_self', 'T6-ENG-103', 'usr_yehia', 'usr_yehia', '[]', 'Approved', ?, ?)
     `).run(now, now);
 
-    const gateStatus = evaluateCompletionGates('T6-ENG-103', db);
+    const gateStatus = await evaluateCompletionGates('T6-ENG-103', db);
     expect(gateStatus.passed).toBe(false);
     expect(gateStatus.gates.peerReview.passed).toBe(false);
     expect(gateStatus.gates.peerReview.isSelfReview).toBe(true);
     expect(gateStatus.reasons.some((r) => r.includes('Self-approval rejected'))).toBe(true);
   });
 
-  it('passes all completion gates when independent reviewer approves and all criteria, changeset, evidence, and tests exist', () => {
+  it('passes all completion gates when independent reviewer approves and all criteria, changeset, evidence, and tests exist', async () => {
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
@@ -173,17 +173,17 @@ describe('Completion Gates & Verification Logic', () => {
       VALUES ('rpt_2', 'T6-ENG-104', 'Terminal6-Main@cindermarch', 'cs:1000', '6000.0.25f1', 'Suite', 'Passed', 'Success', 'Runner', 'manual', 'manual_unverified', ?, ?, ?)
     `).run(now, now, now);
 
-    const gateStatus = evaluateCompletionGates('T6-ENG-104', db);
+    const gateStatus = await evaluateCompletionGates('T6-ENG-104', db);
     expect(gateStatus.passed).toBe(true);
     expect(gateStatus.reasons.length).toBe(0);
 
     // Marking task Verified Complete succeeds!
-    const updated = updateTaskStatus('T6-ENG-104', 'Verified Complete', 'usr_lead', db);
+    const updated = await updateTaskStatus('T6-ENG-104', 'Verified Complete', 'usr_lead', db);
     expect(updated.status).toBe('Verified Complete');
     expect(updated.completed_at).toBeTruthy();
   });
 
-  it('supports authorized exemptions for tasks that do not require code changes or test reports', () => {
+  it('supports authorized exemptions for tasks that do not require code changes or test reports', async () => {
     const now = new Date().toISOString();
     // Task with changeset exemption and test exemption
     db.prepare(`
@@ -220,7 +220,7 @@ describe('Completion Gates & Verification Logic', () => {
       VALUES ('rev_doc', 'T6-ENG-105', 'usr_joe', 'usr_lead', '[]', 'Approved', ?, ?)
     `).run(now, now);
 
-    const gateStatus = evaluateCompletionGates('T6-ENG-105', db);
+    const gateStatus = await evaluateCompletionGates('T6-ENG-105', db);
     expect(gateStatus.gates.changesetLinked.exempt).toBe(true);
     expect(gateStatus.gates.changesetLinked.passed).toBe(true);
     expect(gateStatus.gates.testReports.exempt).toBe(true);

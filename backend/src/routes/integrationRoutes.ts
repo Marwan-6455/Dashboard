@@ -5,6 +5,7 @@ import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { getChangesets, getUVCSProvider, recordChangeset } from '../services/uvcsService.js';
 import { createTestReport } from '../services/testReportService.js';
 import { recordActivity } from '../services/activityService.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 export const integrationRouter = Router();
 
@@ -20,26 +21,26 @@ function apiKeysMatch(supplied: string, expected: string): boolean {
 }
 
 // 1. UVCS Provider Endpoints
-integrationRouter.get('/uvcs/status', authMiddleware, async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+integrationRouter.get('/uvcs/status', authMiddleware, asyncHandler(async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
   const status = await getUVCSProvider().getStatus();
   res.json({ uvcs: status });
-});
+}));
 
-integrationRouter.post('/uvcs/test', authMiddleware, async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+integrationRouter.post('/uvcs/test', authMiddleware, asyncHandler(async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
   const result = await getUVCSProvider().testConnection();
   res.json({ result });
-});
+}));
 
-integrationRouter.get('/uvcs/changesets', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+integrationRouter.get('/uvcs/changesets', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { taskId, author } = req.query;
-  const changesets = getChangesets({
+  const changesets = await getChangesets({
     taskId: taskId as string,
     author: author as string
   });
   res.json({ changesets });
-});
+}));
 
-integrationRouter.post('/uvcs/changesets', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
+integrationRouter.post('/uvcs/changesets', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { changesetId, repositoryId, branch, comment, author, affectedFiles, externalLink, taskId } = req.body;
 
   if (!changesetId || !comment || !author) {
@@ -47,7 +48,7 @@ integrationRouter.post('/uvcs/changesets', authMiddleware, (req: AuthenticatedRe
     return;
   }
 
-  const cs = recordChangeset(
+  const cs = await recordChangeset(
     {
       changesetId,
       repositoryId,
@@ -62,11 +63,11 @@ integrationRouter.post('/uvcs/changesets', authMiddleware, (req: AuthenticatedRe
   );
 
   res.status(201).json({ changeset: cs });
-});
+}));
 
 // 2. Unity Test Framework / CI Ingestion Endpoint
 // Supports API Key authentication so CI or Unity editor can push test reports directly
-integrationRouter.post('/unity-test-report', (req: Request, res: Response): void => {
+integrationRouter.post('/unity-test-report', asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const db = getDb();
   const cfgStmt = db.prepare('SELECT value_json FROM integration_configs WHERE key = ?');
   const cfgRow = cfgStmt.get('unity_test_runner') as { value_json: string } | undefined;
@@ -110,7 +111,7 @@ integrationRouter.post('/unity-test-report', (req: Request, res: Response): void
     return;
   }
 
-  const report = createTestReport(
+  const report = await createTestReport(
     {
       taskId: taskId || null,
       repositoryId: repositoryId || 'Terminal6-Main@cindermarch',
@@ -136,4 +137,4 @@ integrationRouter.post('/unity-test-report', (req: Request, res: Response): void
     message: 'Unity test report ingested and verified successfully.',
     report
   });
-});
+}));

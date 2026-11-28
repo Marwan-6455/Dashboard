@@ -22,15 +22,13 @@ describe('Fresh database bootstrap', () => {
     setDbForTesting(null);
   });
 
-  it('seeds an empty database without foreign key failures in dev mode', () => {
+  it('seeds an empty database without foreign key failures in dev mode', async () => {
     enableDevAuth();
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
 
-    expect(() => {
-      runMigrations(db);
-      seedDatabase(db);
-    }).not.toThrow();
+    runMigrations(db);
+    await seedDatabase(db);
 
     const accounts = db
       .prepare("SELECT username, email FROM users WHERE username IN ('lead', 'yehia', 'joe') ORDER BY username")
@@ -58,7 +56,7 @@ describe('Fresh database bootstrap', () => {
     db.close();
   });
 
-  it('seeds ONLY the INITIAL_OWNER_EMAIL owner in production/access mode with no demo data', () => {
+  it('seeds ONLY the INITIAL_OWNER_EMAIL owner in production/access mode with no demo data', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_MODE = 'access';
     process.env.INITIAL_OWNER_EMAIL = '  Founder@Example.TEST  ';
@@ -67,7 +65,7 @@ describe('Fresh database bootstrap', () => {
     db.exec('PRAGMA foreign_keys = ON;');
     runMigrations(db);
     const projectsBefore = (db.prepare('SELECT COUNT(*) AS c FROM projects').get() as any).c;
-    seedDatabase(db);
+    await seedDatabase(db);
 
     const users = db.prepare('SELECT id, email, roles, workspace_id FROM users').all() as any[];
     expect(users).toHaveLength(1);
@@ -92,7 +90,7 @@ describe('Fresh database bootstrap', () => {
     db.close();
   });
 
-  it('throws on missing or malformed INITIAL_OWNER_EMAIL in production/access mode without leaving a half-seeded DB', () => {
+  it('throws on missing or malformed INITIAL_OWNER_EMAIL in production/access mode without leaving a half-seeded DB', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_MODE = 'access';
 
@@ -107,7 +105,7 @@ describe('Fresh database bootstrap', () => {
       db.exec('PRAGMA foreign_keys = ON;');
       runMigrations(db);
 
-      expect(() => seedDatabase(db)).toThrow(/INITIAL_OWNER_EMAIL/i);
+      await expect((async () => { await seedDatabase(db); })()).rejects.toThrow(/INITIAL_OWNER_EMAIL/i);
       expect((db.prepare('SELECT COUNT(*) AS c FROM users').get() as any).c).toBe(0);
       expect((db.prepare('SELECT COUNT(*) AS c FROM workspaces').get() as any).c).toBe(0);
       expect((db.prepare('SELECT COUNT(*) AS c FROM workspace_members').get() as any).c).toBe(0);
@@ -116,7 +114,7 @@ describe('Fresh database bootstrap', () => {
     }
   });
 
-  it('does nothing on a second boot even if INITIAL_OWNER_EMAIL changes or is unset', () => {
+  it('does nothing on a second boot even if INITIAL_OWNER_EMAIL changes or is unset', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_MODE = 'access';
     process.env.INITIAL_OWNER_EMAIL = 'first.owner@example.test';
@@ -124,13 +122,13 @@ describe('Fresh database bootstrap', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     runMigrations(db);
-    seedDatabase(db);
+    await seedDatabase(db);
 
     process.env.INITIAL_OWNER_EMAIL = 'second.owner@example.test';
-    expect(() => seedDatabase(db)).not.toThrow();
+    await expect((async () => { await seedDatabase(db); })()).resolves.not.toThrow();
 
     delete process.env.INITIAL_OWNER_EMAIL;
-    expect(() => seedDatabase(db)).not.toThrow();
+    await expect((async () => { await seedDatabase(db); })()).resolves.not.toThrow();
 
     const users = db.prepare('SELECT email FROM users').all() as any[];
     expect(users).toHaveLength(1);
@@ -156,7 +154,7 @@ describe('Fresh database bootstrap', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     runMigrations(db);
-    seedDatabase(db);
+    await seedDatabase(db);
     setDbForTesting(db);
 
     const token = await new SignJWT({ email: 'owner@example.test' })
