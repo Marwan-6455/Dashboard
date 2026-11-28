@@ -93,7 +93,19 @@ export async function authMiddleware(
       .get(email) as User | undefined;
 
     if (!user) {
-      user = provisionInvitedUserByEmail(email, db) ?? undefined;
+      try {
+        user = provisionInvitedUserByEmail(email, db) ?? undefined;
+      } catch (provisionErr: any) {
+        console.error(
+          '[Auth] Invitation provisioning failed:',
+          provisionErr?.name || 'Error',
+          provisionErr?.message || String(provisionErr)
+        );
+        res.status(403).json({
+          error: 'Your account could not be provisioned. Contact an administrator.'
+        });
+        return;
+      }
     }
 
     if (!user) {

@@ -1441,10 +1441,12 @@ export const AdministrationPage: React.FC<{ onNavigate?: (page: string, params?:
                   >
                     <option value="team_member">Team Member</option>
                     <option value="developer">Developer</option>
-                    <option value="team_manager">Team Manager</option>
                     <option value="reviewer">Reviewer</option>
-                    {isPrimaryOwner && (overview?.superAdminSlots?.availableSlots || 0) > 0 && (
-                      <option value="super_admin">Super Admin (Primary Owner Only)</option>
+                    <option value="designer">Designer</option>
+                    <option value="qa">QA</option>
+                    <option value="team_manager">Team Manager</option>
+                    {(isPrimaryOwner || user?.roles?.includes('owner') || user?.roles?.includes('super_admin')) && (
+                      <option value="admin">Admin</option>
                     )}
                   </select>
                 </div>

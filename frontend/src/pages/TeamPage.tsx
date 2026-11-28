@@ -69,7 +69,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
   // Modals state
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<'developer' | 'team_manager' | 'reviewer' | 'admin'>('developer');
+  const [inviteRole, setInviteRole] = useState<'team_member' | 'developer' | 'reviewer' | 'designer' | 'qa' | 'team_manager' | 'admin'>('developer');
   const [generatedInviteLink, setGeneratedInviteLink] = useState<string | null>(null);
   const [isInviting, setIsInviting] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -1289,9 +1289,16 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                       onChange={(e) => setInviteRole(e.target.value as any)}
                     >
                       <option value="developer">Developer (Task execution, evidence, submit reviews)</option>
-                      <option value="team_manager">Team Manager (Lead and assign team tasks, review work)</option>
+                      <option value="team_member">Team Member (Standard workspace contributor)</option>
                       <option value="reviewer">Reviewer (Peer review approval, test evaluation)</option>
-                      <option value="admin">Admin (Full project and workspace management)</option>
+                      <option value="designer">Designer (Design & asset contributor)</option>
+                      <option value="qa">QA (Testing & verification)</option>
+                      {(isOwnerOrAdmin) && (
+                        <option value="team_manager">Team Manager (Lead and assign team tasks, review work)</option>
+                      )}
+                      {(user?.roles?.includes('owner') || user?.roles?.includes('super_admin') || activeWorkspace?.role === 'owner' || activeWorkspace?.role === 'super_admin') && (
+                        <option value="admin">Admin (Full project and workspace management)</option>
+                      )}
                     </select>
                   </div>
 

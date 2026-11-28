@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
+import { INVITABLE_ROLES, isInvitableRole } from './invitationService.js';
 import { UserRole, AdminAuditEntry } from '../types/index.js';
 
 export interface AdminOverview {
@@ -540,6 +541,9 @@ export class AdminService {
   } {
     const db = getDb();
     const role = params.role || 'developer';
+    if (!isInvitableRole(role)) {
+      throw new Error(`Role '${role}' cannot be granted via invitation. Allowed roles: ${INVITABLE_ROLES.join(', ')}.`);
+    }
     const email = params.email.trim().toLowerCase();
     const actorId = params.actorId || 'usr_system';
     const actorName = params.actorName || 'Administrator';
@@ -673,6 +677,9 @@ export class AdminService {
     const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
     const targetUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.userId) as any;
     const assignedRole = params.role || 'team_member';
+    if (assignedRole === 'owner' || assignedRole === 'super_admin') {
+      throw new Error("Super Admin or Owner roles cannot be granted via membership approval.");
+    }
     const now = new Date().toISOString();
 
     db.prepare(`

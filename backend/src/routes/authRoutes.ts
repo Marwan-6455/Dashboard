@@ -5,7 +5,7 @@ import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { User, UserRole } from '../types/index.js';
 import { AdminService } from '../services/adminService.js';
-import { acceptInvitationByToken } from '../services/invitationService.js';
+import { acceptInvitationByToken, validateInvitationGrant } from '../services/invitationService.js';
 
 export const authRouter = Router();
 
@@ -16,7 +16,7 @@ const profileSchema = z.object({
 
 const inviteSchema = z.object({
   email: z.string().email('Invalid email address'),
-  role: z.enum(['super_admin', 'team_manager', 'team_member', 'admin', 'developer', 'reviewer']).default('team_member'),
+  role: z.string().default('team_member'),
   teamId: z.string().optional()
 });
 
@@ -158,42 +158,18 @@ authRouter.post('/workspace/invite', authMiddleware, (req: AuthenticatedRequest,
 
   // Find user's active workspace
   const workspaceId = req.user.workspace_id || 'ws_cindermarch';
-  const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(workspaceId) as any;
-  const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
 
-  // Check if caller is owner or super_admin in this workspace
-  const memberRecord = db.prepare(`
-    SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?
-  `).get(workspaceId, req.user.id) as { role: UserRole } | undefined;
+  const grantCheck = validateInvitationGrant({
+    requestedRole: role,
+    actorId: req.user.id,
+    workspaceId,
+    teamId: teamId || null,
+    db
+  });
 
-  let callerRoles: string[] = [];
-  try {
-    callerRoles = JSON.parse(req.user.roles || '[]');
-  } catch {}
-
-  const isOwner = req.user.id === primaryOwnerId || memberRecord?.role === 'owner' || callerRoles.includes('owner');
-  const isSuperAdminOrAdmin = memberRecord?.role === 'super_admin' || memberRecord?.role === 'admin' || callerRoles.includes('admin') || callerRoles.includes('super_admin');
-
-  if (!isOwner && !isSuperAdminOrAdmin) {
-    res.status(403).json({ error: 'Only workspace owners or super admins can invite new members.' });
+  if (!grantCheck.allowed) {
+    res.status(grantCheck.statusCode).json({ error: grantCheck.error });
     return;
-  }
-
-  // If inviting as super_admin, only Primary Owner can do so and slots must be available
-  if (role === 'super_admin') {
-    if (!isOwner) {
-      res.status(403).json({ error: 'Only the Primary Owner can create invitations for Super Admin accounts.' });
-      return;
-    }
-    const currentSuperAdmins = (db.prepare(`
-      SELECT COUNT(*) as c FROM workspace_members 
-      WHERE workspace_id = ? AND role = 'super_admin' AND user_id != ?
-    `).get(workspaceId, primaryOwnerId) as any)?.c || 0;
-
-    if (currentSuperAdmins >= 2) {
-      res.status(400).json({ error: 'Super Admin slot limit reached: Exactly two Super Admin accounts can be appointed alongside the Primary Owner.' });
-      return;
-    }
   }
 
   const invitationToken = `inv_${Date.now()}_${uuidv4().replace(/-/g, '').slice(0, 16)}`;

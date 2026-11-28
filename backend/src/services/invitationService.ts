@@ -1,8 +1,142 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
-import { User } from '../types/index.js';
+import { User, UserRole } from '../types/index.js';
 import { recordActivity } from './activityService.js';
+
+export const INVITABLE_ROLES = [
+  'team_member',
+  'developer',
+  'reviewer',
+  'designer',
+  'qa',
+  'team_manager',
+  'admin'
+] as const;
+
+export type InvitableRole = (typeof INVITABLE_ROLES)[number];
+
+export const NON_MANAGEMENT_INVITABLE_ROLES: readonly InvitableRole[] = [
+  'team_member',
+  'developer',
+  'reviewer',
+  'designer',
+  'qa'
+];
+
+export function isInvitableRole(role: string): role is InvitableRole {
+  return (INVITABLE_ROLES as readonly string[]).includes(role);
+}
+
+export function validateInvitationGrant(opts: {
+  requestedRole: string;
+  actorId: string;
+  workspaceId: string;
+  teamId?: string | null;
+  db?: DatabaseSync;
+}): { allowed: true; role: InvitableRole } | { allowed: false; statusCode: number; error: string } {
+  const { requestedRole, actorId, workspaceId, teamId } = opts;
+  const db = opts.db || getDb();
+
+  if (!isInvitableRole(requestedRole)) {
+    return {
+      allowed: false,
+      statusCode: 400,
+      error: `Role '${requestedRole}' cannot be granted via invitation. Allowed roles: ${INVITABLE_ROLES.join(', ')}.`
+    };
+  }
+
+  const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
+    | { owner_id: string; primary_owner_id: string | null }
+    | undefined;
+  const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
+
+  const memberRow = db
+    .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+    .get(workspaceId, actorId) as { role: UserRole } | undefined;
+  const userRow = db.prepare('SELECT roles FROM users WHERE id = ?').get(actorId) as { roles: string } | undefined;
+
+  let userRoles: string[] = [];
+  if (userRow?.roles) {
+    try {
+      userRoles = JSON.parse(userRow.roles);
+    } catch {
+      userRoles = [];
+    }
+  }
+
+  const isOwnerOrSuperAdmin =
+    actorId === primaryOwnerId ||
+    memberRow?.role === 'owner' ||
+    memberRow?.role === 'super_admin' ||
+    userRoles.includes('owner') ||
+    userRoles.includes('super_admin');
+
+  if (isOwnerOrSuperAdmin) {
+    return { allowed: true, role: requestedRole };
+  }
+
+  const isAdmin = memberRow?.role === 'admin' || userRoles.includes('admin');
+  if (isAdmin) {
+    if (requestedRole === 'admin') {
+      return {
+        allowed: false,
+        statusCode: 403,
+        error: 'Only workspace owners or super admins can invite admin accounts.'
+      };
+    }
+    return { allowed: true, role: requestedRole };
+  }
+
+  const isTeamManager = memberRow?.role === 'team_manager' || userRoles.includes('team_manager');
+  if (isTeamManager) {
+    if (!(NON_MANAGEMENT_INVITABLE_ROLES as readonly string[]).includes(requestedRole)) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        error: 'Team managers can only invite non-management roles.'
+      };
+    }
+
+    if (!teamId) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        error: 'Team managers can only invite members into their own team.'
+      };
+    }
+
+    const managesTeam = db
+      .prepare(`
+        SELECT t.id FROM teams t
+        WHERE t.id = ? AND t.workspace_id = ?
+          AND (
+            t.manager_id = ?
+            OR EXISTS (
+              SELECT 1 FROM team_members tm
+              WHERE tm.team_id = t.id AND tm.user_id = ? AND tm.role = 'manager'
+            )
+          )
+      `)
+      .get(teamId, workspaceId, actorId, actorId);
+
+    if (!managesTeam) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        error: 'Team managers can only invite members into a team they manage.'
+      };
+    }
+
+    return { allowed: true, role: requestedRole };
+  }
+
+  return {
+    allowed: false,
+    statusCode: 403,
+    error: 'Only workspace owners, super admins, admins, or team managers can invite new members.'
+  };
+}
 
 interface InvitationRow {
   id: string;
@@ -115,6 +249,11 @@ export function provisionInvitedUserByEmail(
       .get(email) as InvitationRow | undefined;
 
     if (!inv) {
+      db.exec('ROLLBACK;');
+      return null;
+    }
+
+    if (!isInvitableRole(inv.role)) {
       db.exec('ROLLBACK;');
       return null;
     }
