@@ -7,7 +7,7 @@ import { SCHEMA_SQL } from './schema.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export function runMigrations(db: DatabaseSync): void {
+export function runMigrations(db: DatabaseSync, targetVersion?: number): void {
   // 1. Ensure migrations tracking table exists
   db.exec(`
     CREATE TABLE IF NOT EXISTS _migrations (
@@ -1421,6 +1421,10 @@ export function runMigrations(db: DatabaseSync): void {
       console.error('Error applying migration 016:', err);
       throw err;
     }
+  }
+
+  if (targetVersion !== undefined && targetVersion < 17) {
+    return;
   }
 
   // Migration 017: Add designer and qa to workspace_members and workspace_invitations role CHECK constraints
