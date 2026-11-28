@@ -5,6 +5,7 @@ import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { User, UserRole } from '../types/index.js';
 import { AdminService } from '../services/adminService.js';
+import { acceptInvitationByToken } from '../services/invitationService.js';
 
 export const authRouter = Router();
 
@@ -357,45 +358,18 @@ authRouter.post('/invitations/accept', authMiddleware, (req: AuthenticatedReques
   }
 
   const db = getDb();
-  const stmt = db.prepare(`
-    SELECT * FROM workspace_invitations 
-    WHERE invitation_token = ? AND status = 'pending'
-  `);
-  const inv = stmt.get(invitationToken.trim()) as any;
+  try {
+    const { workspaceId } = acceptInvitationByToken(invitationToken, req.user.id, db);
+    const workspaces = getUserWorkspaces(req.user.id, db);
+    const activeWorkspace = workspaces.find((w) => w.id === workspaceId) || null;
 
-  if (!inv) {
-    res.status(400).json({ error: 'Invalid or expired invitation token.' });
-    return;
+    res.json({
+      success: true,
+      message: 'Successfully joined workspace.',
+      activeWorkspace,
+      workspaces
+    });
+  } catch (err: any) {
+    res.status(err?.statusCode || 400).json({ error: err?.message || 'Failed to accept invitation.' });
   }
-
-  if (new Date(inv.expires_at).getTime() < Date.now()) {
-    db.prepare("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?").run(inv.id);
-    res.status(400).json({ error: 'This invitation token has expired.' });
-    return;
-  }
-
-  const now = new Date().toISOString();
-
-  // Add to workspace_members
-  db.prepare(`
-    INSERT INTO workspace_members (id, workspace_id, user_id, role, joined_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role
-  `).run(`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, req.user.id, inv.role, now);
-
-  // Mark invitation accepted
-  db.prepare("UPDATE workspace_invitations SET status = 'accepted' WHERE id = ?").run(inv.id);
-
-  // Update user active workspace
-  db.prepare('UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ?').run(inv.workspace_id, now, req.user.id);
-
-  const workspaces = getUserWorkspaces(req.user.id, db);
-  const activeWorkspace = workspaces.find((w) => w.id === inv.workspace_id) || null;
-
-  res.json({
-    success: true,
-    message: 'Successfully joined workspace.',
-    activeWorkspace,
-    workspaces
-  });
 });

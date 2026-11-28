@@ -6,6 +6,7 @@ import {
   getDevUserEmail,
   verifyAccessJwt
 } from '../auth/accessJwt.js';
+import { provisionInvitedUserByEmail } from '../services/invitationService.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: User;
@@ -79,10 +80,21 @@ export async function authMiddleware(
       }
     }
 
+    if (!mutationRequestIsTrusted(req)) {
+      res.status(403).json({
+        error: 'Request rejected: missing or invalid Origin or request header.'
+      });
+      return;
+    }
+
     const db = getDb();
-    const user = db
+    let user = db
       .prepare('SELECT * FROM users WHERE LOWER(email) = ?')
       .get(email) as User | undefined;
+
+    if (!user) {
+      user = provisionInvitedUserByEmail(email, db) ?? undefined;
+    }
 
     if (!user) {
       res.status(403).json({
@@ -92,13 +104,6 @@ export async function authMiddleware(
     }
 
     req.user = user;
-
-    if (!mutationRequestIsTrusted(req)) {
-      res.status(403).json({
-        error: 'Request rejected: missing or invalid Origin or request header.'
-      });
-      return;
-    }
 
     // Workspace suspension check for protected workspace resources
     const url = (req.baseUrl || '') + (req.path || '');

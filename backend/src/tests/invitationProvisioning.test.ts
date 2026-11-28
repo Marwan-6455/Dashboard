@@ -1,0 +1,154 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import request from 'supertest';
+import { DatabaseSync } from 'node:sqlite';
+import { app } from '../app.js';
+import { runMigrations } from '../db/migrations.js';
+import { setDbForTesting } from '../db/connection.js';
+import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
+
+describe('First-Time Invited User Provisioning', () => {
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    enableDevAuth();
+    db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    runMigrations(db);
+    setDbForTesting(db);
+
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
+      VALUES ('usr_owner', 'owner', 'Studio Owner', 'owner@cindermarch.studio', '', '["owner","admin"]', 'ws_cindermarch', ?, ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+      VALUES ('ws_cindermarch', 'Cindermarch', 'cindermarch', 'usr_owner', 'usr_owner', ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+      VALUES ('wm_owner', 'ws_cindermarch', 'usr_owner', 'owner', 'active', ?)
+      ON CONFLICT(workspace_id, user_id) DO NOTHING
+    `).run(now);
+  });
+
+  afterEach(() => {
+    setDbForTesting(null);
+    db.close();
+  });
+
+  function insertInvitation(opts: {
+    id: string;
+    email: string;
+    role?: string;
+    status?: string;
+    expiresOffsetMs?: number;
+  }): void {
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + (opts.expiresOffsetMs ?? 7 * 24 * 60 * 60 * 1000)).toISOString();
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+      VALUES (?, 'ws_cindermarch', ?, ?, ?, ?, 'usr_owner', ?, ?)
+    `).run(
+      opts.id,
+      opts.email,
+      `tok_${opts.id}`,
+      opts.role ?? 'developer',
+      opts.status ?? 'pending',
+      now,
+      expiresAt
+    );
+  }
+
+  it('provisions an invited user on first request with the invited role and marks invitation accepted', async () => {
+    insertInvitation({ id: 'inv_1', email: 'new.teammate@cindermarch.studio', role: 'team_manager' });
+
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set(devAuthHeaders('new.teammate@cindermarch.studio'));
+
+    expect(res.status).toBe(200);
+    expect(res.body.user.email).toBe('new.teammate@cindermarch.studio');
+    expect(res.body.user.roles).toEqual(['team_manager']);
+    expect(res.body.activeWorkspace.role).toBe('team_manager');
+
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_1') as { status: string };
+    expect(inv.status).toBe('accepted');
+
+    const act = db.prepare("SELECT action FROM activity_events WHERE action = 'invitation_accepted'").get() as { action: string } | undefined;
+    expect(act?.action).toBe('invitation_accepted');
+  });
+
+  it('returns 403 when no invitation exists for the verified email', async () => {
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set(devAuthHeaders('uninvited@cindermarch.studio'));
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: 'Your account is not registered in this workspace.' });
+  });
+
+  it('returns 403 and does not provision for expired, revoked, or already-accepted invitations', async () => {
+    insertInvitation({ id: 'inv_exp', email: 'expired@cindermarch.studio', expiresOffsetMs: -60_000 });
+    insertInvitation({ id: 'inv_rev', email: 'revoked@cindermarch.studio', status: 'revoked' });
+    insertInvitation({ id: 'inv_acc', email: 'accepted@cindermarch.studio', status: 'accepted' });
+
+    for (const email of [
+      'expired@cindermarch.studio',
+      'revoked@cindermarch.studio',
+      'accepted@cindermarch.studio'
+    ]) {
+      const res = await request(app).get('/api/auth/me').set(devAuthHeaders(email));
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: 'Your account is not registered in this workspace.' });
+      const user = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(email);
+      expect(user).toBeUndefined();
+    }
+  });
+
+  it('matches invitation emails case-insensitively', async () => {
+    insertInvitation({ id: 'inv_case', email: 'CaseUser@Cindermarch.Studio', role: 'reviewer' });
+
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set(devAuthHeaders('caseuser@cindermarch.studio'));
+
+    expect(res.status).toBe(200);
+    expect(res.body.user.roles).toEqual(['reviewer']);
+  });
+
+  it('does not provision on a POST without Origin header (returns 403)', async () => {
+    insertInvitation({ id: 'inv_csrf', email: 'forged@cindermarch.studio', role: 'developer' });
+
+    const res = await request(app)
+      .post('/api/auth/workspace/switch')
+      .set('x-dev-user-email', 'forged@cindermarch.studio')
+      .set('x-cindermarch-request', '1')
+      .send({ workspaceId: 'ws_cindermarch' });
+
+    expect(res.status).toBe(403);
+    const user = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get('forged@cindermarch.studio');
+    expect(user).toBeUndefined();
+  });
+
+  it('handles concurrent first requests cleanly and creates only one user', async () => {
+    insertInvitation({ id: 'inv_conc', email: 'concurrent@cindermarch.studio', role: 'developer' });
+
+    const [res1, res2] = await Promise.all([
+      request(app).get('/api/auth/me').set(devAuthHeaders('concurrent@cindermarch.studio')),
+      request(app).get('/api/auth/me').set(devAuthHeaders('concurrent@cindermarch.studio'))
+    ]);
+
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    expect(res1.body.user.id).toBe(res2.body.user.id);
+
+    const countRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE LOWER(email) = 'concurrent@cindermarch.studio'")
+      .get() as { cnt: number };
+    expect(countRow.cnt).toBe(1);
+  });
+});
