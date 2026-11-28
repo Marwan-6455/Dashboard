@@ -239,29 +239,31 @@ export function provisionInvitedUserByEmail(
       return existing;
     }
 
-    const inv = db
+    const candidates = db
       .prepare(`
         SELECT * FROM workspace_invitations
         WHERE LOWER(email) = ? AND status = 'pending'
         ORDER BY created_at DESC, rowid DESC
-        LIMIT 1
       `)
-      .get(email) as InvitationRow | undefined;
+      .all(email) as unknown as InvitationRow[];
 
-    if (!inv) {
-      db.exec('ROLLBACK;');
+    const nowMs = Date.now();
+    let validInv: InvitationRow | null = null;
+    for (const cand of candidates) {
+      const expiresMs = Date.parse(cand.expires_at);
+      if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+        db.prepare("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?").run(cand.id);
+      } else if (!validInv) {
+        validInv = cand;
+      }
+    }
+
+    if (!validInv || !isInvitableRole(validInv.role)) {
+      db.exec('COMMIT;');
       return null;
     }
 
-    if (!isInvitableRole(inv.role)) {
-      db.exec('ROLLBACK;');
-      return null;
-    }
-
-    if (new Date(inv.expires_at).getTime() < Date.now()) {
-      db.exec('ROLLBACK;');
-      return null;
-    }
+    const inv = validInv;
 
     const now = new Date().toISOString();
     const userId = `usr_${uuidv4().slice(0, 12)}`;

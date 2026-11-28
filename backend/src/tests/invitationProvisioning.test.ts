@@ -151,4 +151,58 @@ describe('First-Time Invited User Provisioning', () => {
       .get() as { cnt: number };
     expect(countRow.cnt).toBe(1);
   });
+
+  it('treats malformed/NaN expires_at as expired and does not provision', async () => {
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+      VALUES ('inv_nan', 'ws_cindermarch', 'malformed@cindermarch.studio', 'tok_nan', 'developer', 'pending', 'usr_owner', ?, 'not-a-date')
+    `).run(now);
+
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set(devAuthHeaders('malformed@cindermarch.studio'));
+
+    expect(res.status).toBe(403);
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_nan') as { status: string };
+    expect(inv.status).toBe('expired');
+  });
+
+  it('selects an older valid invitation when a newer one is expired and marks the expired one expired', async () => {
+    const olderCreated = new Date(Date.now() - 100_000).toISOString();
+    const newerCreated = new Date(Date.now() - 10_000).toISOString();
+    const validExp = new Date(Date.now() + 86400_000).toISOString();
+    const pastExp = new Date(Date.now() - 1000).toISOString();
+
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+      VALUES
+        ('inv_older_valid', 'ws_cindermarch', 'multi@cindermarch.studio', 'tok_old', 'team_manager', 'pending', 'usr_owner', ?, ?),
+        ('inv_newer_exp', 'ws_cindermarch', 'multi@cindermarch.studio', 'tok_new', 'developer', 'pending', 'usr_owner', ?, ?)
+    `).run(olderCreated, validExp, newerCreated, pastExp);
+
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set(devAuthHeaders('multi@cindermarch.studio'));
+
+    expect(res.status).toBe(200);
+    expect(res.body.user.roles).toEqual(['team_manager']);
+
+    const oldInv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_older_valid') as { status: string };
+    const newInv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_newer_exp') as { status: string };
+    expect(oldInv.status).toBe('accepted');
+    expect(newInv.status).toBe('expired');
+  });
+
+  it('marks expired-only invitations as expired and returns 403', async () => {
+    insertInvitation({ id: 'inv_exp_only', email: 'exponly@cindermarch.studio', expiresOffsetMs: -60_000 });
+
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set(devAuthHeaders('exponly@cindermarch.studio'));
+
+    expect(res.status).toBe(403);
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_exp_only') as { status: string };
+    expect(inv.status).toBe('expired');
+  });
 });
