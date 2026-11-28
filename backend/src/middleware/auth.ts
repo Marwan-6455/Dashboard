@@ -91,7 +91,11 @@ export async function authMiddleware(
       try {
         const payload = await verifyAccessJwt(token);
         email = String(payload.email).trim().toLowerCase();
-      } catch {
+      } catch (err: any) {
+        const errName = err?.name || 'Error';
+        const errCode = err?.code || 'UNKNOWN';
+        const reqPath = (req.baseUrl || '') + (req.path || '');
+        console.warn(`[Auth] JWT verification failed (${errName} / ${errCode}) on ${reqPath}`);
         res.status(401).json({ error: 'Invalid or expired Cloudflare Access token.' });
         return;
       }

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -77,6 +77,7 @@ describe('Cloudflare Access Auth Middleware', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     process.env = savedEnv;
     setJwksForTesting(null);
     setDbForTesting(null);
@@ -189,5 +190,21 @@ describe('Cloudflare Access Auth Middleware', () => {
       .set('x-cindermarch-request', '1')
       .send({ displayName: 'Active Lead Updated' });
     expect(activePatchRes.status).toBe(200);
+  });
+
+  it('logs JWT verification failure class and path at warn level without leaking token data', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const badToken = 'bad.secret.jwt-token-value-12345';
+
+    const res = await request(app)
+      .get('/api/tasks')
+      .set('Cf-Access-Jwt-Assertion', badToken);
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: 'Invalid or expired Cloudflare Access token.' });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const logged = warnSpy.mock.calls[0].join(' ');
+    expect(logged).toContain('/api/tasks');
+    expect(logged).not.toContain(badToken);
   });
 });
