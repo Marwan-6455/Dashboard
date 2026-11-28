@@ -108,10 +108,38 @@ describe('Cloudflare Access JWT Verification (accessJwt)', () => {
     await expect(verifyAccessJwt(token)).rejects.toThrow(/missing an email claim/i);
   });
 
+  it('assertAuthEnvironment() throws when AUTH_MODE=dev and NODE_ENV is unset', () => {
+    process.env.AUTH_MODE = 'dev';
+    delete process.env.NODE_ENV;
+    expect(() => assertAuthEnvironment()).toThrow(/AUTH_MODE=dev is only allowed/i);
+  });
+
+  it('assertAuthEnvironment() throws when AUTH_MODE=dev and NODE_ENV=staging', () => {
+    process.env.AUTH_MODE = 'dev';
+    process.env.NODE_ENV = 'staging';
+    expect(() => assertAuthEnvironment()).toThrow(/AUTH_MODE=dev is only allowed/i);
+  });
+
   it('assertAuthEnvironment() throws when AUTH_MODE=dev and NODE_ENV=production', () => {
     process.env.AUTH_MODE = 'dev';
     process.env.NODE_ENV = 'production';
-    expect(() => assertAuthEnvironment()).toThrow(/AUTH_MODE=dev is not allowed/i);
+    expect(() => assertAuthEnvironment()).toThrow(/AUTH_MODE=dev is only allowed/i);
+  });
+
+  it('assertAuthEnvironment() allows AUTH_MODE=dev when NODE_ENV=development or test', () => {
+    process.env.AUTH_MODE = 'dev';
+    process.env.NODE_ENV = 'development';
+    expect(() => assertAuthEnvironment()).not.toThrow();
+
+    process.env.NODE_ENV = 'test';
+    expect(() => assertAuthEnvironment()).not.toThrow();
+  });
+
+  it('assertAuthEnvironment() throws when NODE_ENV=production and CLIENT_ORIGIN is unset', () => {
+    process.env.AUTH_MODE = 'access';
+    process.env.NODE_ENV = 'production';
+    delete process.env.CLIENT_ORIGIN;
+    expect(() => assertAuthEnvironment()).toThrow(/CLIENT_ORIGIN is required/i);
   });
 
   it('assertAuthEnvironment() throws when AUTH_MODE=access and CF_ACCESS_AUD is missing', () => {

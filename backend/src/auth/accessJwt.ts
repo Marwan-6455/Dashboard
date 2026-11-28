@@ -43,8 +43,11 @@ export function getAccessConfig(): AccessAuthConfig {
   const mode = getAuthMode();
 
   if (mode === 'dev') {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('AUTH_MODE=dev is not allowed when NODE_ENV=production. Use AUTH_MODE=access.');
+    const nodeEnv = (process.env.NODE_ENV || '').trim();
+    if (nodeEnv !== 'development' && nodeEnv !== 'test') {
+      throw new Error(
+        `AUTH_MODE=dev is only allowed when NODE_ENV is 'development' or 'test' (got '${nodeEnv || 'unset'}'). Use AUTH_MODE=access.`
+      );
     }
     return { mode, teamDomain: '', audience: '', issuer: '', jwksUrl: '' };
   }
@@ -75,6 +78,9 @@ export function getAccessConfig(): AccessAuthConfig {
  */
 export function assertAuthEnvironment(): void {
   getAccessConfig();
+  if (process.env.NODE_ENV === 'production' && !(process.env.CLIENT_ORIGIN || '').trim()) {
+    throw new Error('CLIENT_ORIGIN is required when NODE_ENV=production.');
+  }
 }
 
 /**

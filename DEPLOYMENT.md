@@ -35,7 +35,7 @@ Set these in the Render dashboard (Render also injects `PORT`).
 | `CF_ACCESS_TEAM_DOMAIN` | `studio.cloudflareaccess.com` | `sync: false` in `render.yaml`; your Cloudflare Zero Trust team domain. |
 | `CF_ACCESS_AUD` | `<aud-tag>` | `sync: false` in `render.yaml`; Application Audience (AUD) tag from Cloudflare Access. |
 | `INITIAL_OWNER_EMAIL` | `owner@example.com` | `sync: false` in `render.yaml`; email seeded as the initial workspace owner. |
-| `CLIENT_ORIGIN` | `https://your-service.onrender.com` | Allowed CORS origin. Must match the public URL exactly. |
+| `CLIENT_ORIGIN` | `https://your-service.onrender.com` | **Required in production** (`sync: false` in `render.yaml`). Allowed CORS & mutation Origin; server refuses to boot in production if unset. |
 | `DATABASE_PATH` | `/app/data/cindermarch.db` | Must live on the mounted disk, or data is lost on redeploy. |
 | `STUDIO_TIMEZONE` | `Africa/Cairo` | Timezone for deadline calculations and reminder policies. |
 | `TEST_INGEST_API_KEY` | `<random secret>` | `sync: false` in `render.yaml`; set manually. Required for `POST /api/integrations/unity-test-report` — the endpoint returns `503` until a key is configured. |
