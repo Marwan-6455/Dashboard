@@ -275,7 +275,7 @@ export async function provisionInvitedUserByEmail(
     `
       SELECT * FROM workspace_invitations
       WHERE LOWER(email) = ? AND status = 'pending'
-      ORDER BY created_at DESC, rowid DESC
+      ORDER BY created_at DESC, id DESC
     `,
     [email]
   );

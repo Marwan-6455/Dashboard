@@ -351,4 +351,27 @@ describe('First-Time Invited User Provisioning', () => {
     expect(user!.username).toMatch(/^alice-[a-z0-9]{4}$/);
     expect(JSON.parse(user!.roles)).toEqual(['team_manager']);
   });
+
+  it('picks the invitation with the greatest id when created_at ties (independent of insertion order)', async () => {
+    const tiedAt = '2026-01-01T00:00:00.000Z';
+    const exp = new Date(Date.now() + 86400_000).toISOString();
+
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+      VALUES ('inv_b', 'ws_cindermarch', 'tie@cindermarch.studio', 'tok_inv_b', 'reviewer', 'pending', 'usr_owner', ?, ?)
+    `).run(tiedAt, exp);
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+      VALUES ('inv_a', 'ws_cindermarch', 'tie@cindermarch.studio', 'tok_inv_a', 'developer', 'pending', 'usr_owner', ?, ?)
+    `).run(tiedAt, exp);
+
+    const user = await provisionInvitedUserByEmail('tie@cindermarch.studio', db);
+    expect(user).not.toBeNull();
+    expect(JSON.parse(user!.roles)).toEqual(['reviewer']);
+
+    const invB = db.prepare("SELECT status FROM workspace_invitations WHERE id = 'inv_b'").get() as any;
+    const invA = db.prepare("SELECT status FROM workspace_invitations WHERE id = 'inv_a'").get() as any;
+    expect(invB.status).toBe('accepted');
+    expect(invA.status).toBe('pending');
+  });
 });
