@@ -4,7 +4,7 @@ import { getDb } from '../db/connection.js';
 import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
 import { User, UserRole } from '../types/index.js';
-import { buildActivityStatement } from './activityService.js';
+import { buildGuardedActivityStatement } from './activityService.js';
 
 export const INVITABLE_ROLES = [
   'team_member',
@@ -186,14 +186,16 @@ export function acceptInvitationForUser(
   userId: string,
   now: string
 ): DbBatchStatement[] {
+  const pendingGuard = "EXISTS (SELECT 1 FROM workspace_invitations WHERE id = ? AND status = 'pending')";
   const statements: DbBatchStatement[] = [
     {
       sql: `
         INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
-        VALUES (?, ?, ?, ?, 'active', ?)
+        SELECT ?, ?, ?, ?, 'active', ?
+        WHERE ${pendingGuard}
         ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role, status = 'active'
       `,
-      params: [`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, now]
+      params: [`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, now, inv.id]
     }
   ];
 
@@ -201,32 +203,37 @@ export function acceptInvitationForUser(
     statements.push({
       sql: `
         INSERT OR IGNORE INTO team_members (id, team_id, user_id, role, joined_at)
-        VALUES (?, ?, ?, 'member', ?)
+        SELECT ?, ?, ?, 'member', ?
+        WHERE ${pendingGuard}
       `,
-      params: [`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now]
+      params: [`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now, inv.id]
     });
   }
 
   statements.push(
     {
+      sql: `UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ? AND ${pendingGuard}`,
+      params: [inv.workspace_id, now, userId, inv.id]
+    },
+    buildGuardedActivityStatement(
+      {
+        actorId: userId,
+        action: 'invitation_accepted',
+        newValue: inv.role,
+        source: 'application',
+        metadata: {
+          invitationId: inv.id,
+          workspaceId: inv.workspace_id,
+          role: inv.role
+        }
+      },
+      pendingGuard,
+      [inv.id]
+    ),
+    {
       sql: "UPDATE workspace_invitations SET status = 'accepted' WHERE id = ? AND status = 'pending'",
       params: [inv.id]
-    },
-    {
-      sql: 'UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ?',
-      params: [inv.workspace_id, now, userId]
-    },
-    buildActivityStatement({
-      actorId: userId,
-      action: 'invitation_accepted',
-      newValue: inv.role,
-      source: 'application',
-      metadata: {
-        invitationId: inv.id,
-        workspaceId: inv.workspace_id,
-        role: inv.role
-      }
-    })
+    }
   );
 
   return statements;
@@ -235,8 +242,8 @@ export function acceptInvitationForUser(
 /**
  * Provision a user and workspace membership on first authenticated request when
  * a pending, non-expired invitation exists for the verified email.
- * Uses a single atomic Db.batch with a guarded user INSERT so concurrent
- * requests create at most one user and any failure rolls back completely.
+ * Uses a single atomic Db.batch where every write is guarded on the invitation
+ * still being pending, and decides success from the final UPDATE's changes.
  */
 export async function provisionInvitedUserByEmail(
   normalizedEmail: string,
@@ -295,17 +302,19 @@ export async function provisionInvitedUserByEmail(
     ...acceptInvitationForUser(inv, userId, now)
   ];
 
+  let results;
   try {
-    await db.batch(batchStatements);
-  } catch (err: any) {
+    results = await db.batch(batchStatements);
+  } catch (err) {
     const winner = await db.get<User>('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
     if (winner) {
       return winner;
     }
-    if (err instanceof Error && /FOREIGN KEY constraint failed/i.test(err.message)) {
-      return null;
-    }
     throw err;
+  }
+
+  if (results[results.length - 1]?.changes !== 1) {
+    return (await db.get<User>('SELECT * FROM users WHERE LOWER(email) = ?', [email])) ?? null;
   }
 
   return (await db.get<User>('SELECT * FROM users WHERE id = ?', [userId])) ?? null;
@@ -339,24 +348,10 @@ export async function acceptInvitationByToken(
   }
 
   const now = new Date().toISOString();
-  try {
-    await db.batch([
-      {
-        sql: `
-          INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
-          SELECT ?, ?, ?, ?, 'active', NULL
-          WHERE NOT EXISTS (SELECT 1 FROM workspace_invitations WHERE id = ? AND status = 'pending')
-        `,
-        params: [`wm_guard_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, inv.id]
-      },
-      ...acceptInvitationForUser(inv, userId, now)
-    ]);
-  } catch (err: any) {
-    if (err instanceof Error && /NOT NULL constraint failed/i.test(err.message)) {
-      const mapped: any = new Error('Invalid or expired invitation token.');
-      mapped.statusCode = 400;
-      throw mapped;
-    }
+  const results = await db.batch(acceptInvitationForUser(inv, userId, now));
+  if (results[results.length - 1]?.changes !== 1) {
+    const err: any = new Error('Invalid or expired invitation token.');
+    err.statusCode = 400;
     throw err;
   }
 

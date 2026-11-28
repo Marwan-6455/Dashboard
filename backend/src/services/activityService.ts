@@ -38,6 +38,22 @@ export function buildActivityStatement(params: ActivityParams): DbBatchStatement
   };
 }
 
+export function buildGuardedActivityStatement(
+  params: ActivityParams,
+  existsClause: string,
+  existsParams: unknown[] = []
+): DbBatchStatement {
+  const built = buildActivityStatement(params);
+  return {
+    sql: `
+    INSERT INTO activity_events (id, actor_id, action, related_task_id, previous_value, new_value, source, metadata_json, created_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE ${existsClause}
+  `,
+    params: [...(built.params ?? []), ...existsParams]
+  };
+}
+
 export function recordActivity(
   actorIdOrOptions: string | null | ActivityParams,
   actionOrDb?: string | DatabaseSync,

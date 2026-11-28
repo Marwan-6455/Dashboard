@@ -251,12 +251,34 @@ describe('First-Time Invited User Provisioning', () => {
     expect(
       (db.prepare("SELECT COUNT(*) AS c FROM workspace_members WHERE user_id != 'usr_owner'").get() as any).c
     ).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS c FROM team_members').get() as any).c).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS c FROM activity_events').get() as any).c).toBe(0);
+  });
+
+  it('throws (not null) when a pending invitation references a nonexistent team_id and leaves no user behind', async () => {
+    const now = new Date().toISOString();
+    const exp = new Date(Date.now() + 86400_000).toISOString();
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, team_id, status, invited_by, created_at, expires_at)
+      VALUES ('inv_bad_team', 'ws_cindermarch', 'badteam@cindermarch.studio', 'tok_bad_team', 'developer', 'team_missing', 'pending', 'usr_owner', ?, ?)
+    `).run(now, exp);
+
+    await expect(provisionInvitedUserByEmail('badteam@cindermarch.studio', db)).rejects.toThrow(
+      /FOREIGN KEY constraint failed/i
+    );
+
+    expect(
+      db.prepare("SELECT id FROM users WHERE LOWER(email) = 'badteam@cindermarch.studio'").get()
+    ).toBeUndefined();
+    expect(
+      (db.prepare("SELECT COUNT(*) AS c FROM workspace_members WHERE user_id != 'usr_owner'").get() as any).c
+    ).toBe(0);
   });
 
   it('rolls back user, membership, and invitation status if the last batch statement fails', async () => {
     insertInvitation({ id: 'inv_last_fail', email: 'lastfail@cindermarch.studio', role: 'developer' });
 
-    vi.spyOn(activityService, 'buildActivityStatement').mockReturnValueOnce({
+    vi.spyOn(activityService, 'buildGuardedActivityStatement').mockReturnValueOnce({
       sql: 'INSERT INTO nonexistent_table (id) VALUES (?)',
       params: ['x']
     });
