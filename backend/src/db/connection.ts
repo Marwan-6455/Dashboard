@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Db } from './db.js';
+import { asDb } from './sqliteDb.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -29,6 +31,10 @@ export function getDb(customPath?: string): DatabaseSync {
     dbInstance = db;
   }
   return db;
+}
+
+export function getAsyncDb(): Db {
+  return asDb(getDb());
 }
 
 export function closeDb(): void {
