@@ -85,7 +85,7 @@ export function backupAndCleanTasks(db = getDb()) {
       'cindermarch_assistant',
       'Cindermarch AI Assistant',
       'assistant@cindermarch.studio',
-      'LOCKED_SERVICE_ACCOUNT_NO_LOGIN',
+      '',
       '["developer"]',
       'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=128&q=80',
       'ws_cindermarch',

@@ -7,52 +7,72 @@ export function seedDatabase(db = getDb()): void {
 
   const now = new Date().toISOString();
 
-  // 2. Ensure primary Cindermarch Studio workspace exists
+  // 2. Resolve the workspace owner. Existing databases keep KNG_MG; a fresh
+  // database uses INITIAL_OWNER_EMAIL, which is mandatory in production.
+  const isProduction = process.env.NODE_ENV === 'production';
+  const authMode = (process.env.AUTH_MODE || 'access').trim().toLowerCase();
+  const initialOwnerEmail = (process.env.INITIAL_OWNER_EMAIL || '').trim().toLowerCase();
+  const noPassword = '';
+
   const existingWs = db.prepare("SELECT * FROM workspaces WHERE id = 'ws_cindermarch'").get() as any;
-  const kngUser = db.prepare("SELECT id FROM users WHERE username = 'KNG_MG'").get() as { id: string } | undefined;
-  const ownerId = kngUser ? kngUser.id : 'usr_system_init';
+
+  let owner = db.prepare("SELECT * FROM users WHERE username = 'KNG_MG'").get() as any;
+  if (!owner && initialOwnerEmail) {
+    owner = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(initialOwnerEmail) as any;
+  }
+
+  if (!owner) {
+    if (isProduction && !initialOwnerEmail) {
+      throw new Error(
+        'INITIAL_OWNER_EMAIL is required to create the Cindermarch Studio owner on a fresh production database.'
+      );
+    }
+
+    const ownerEmail = initialOwnerEmail || 'owner@cindermarch.internal';
+    owner = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(ownerEmail) as any;
+
+    if (!owner) {
+      db.prepare(`
+        INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        'usr_owner',
+        'owner',
+        'Studio Owner',
+        ownerEmail,
+        noPassword,
+        '["owner","admin"]',
+        now,
+        now
+      );
+      owner = db.prepare('SELECT * FROM users WHERE id = ?').get('usr_owner') as any;
+    }
+  }
+
+  const ownerId = owner.id;
 
   // workspaces.owner_id has a foreign key to users(id), so the owner row must
   // exist before the workspace is inserted on a fresh database.
-  const existingOwner = db.prepare('SELECT id FROM users WHERE id = ?').get(ownerId) as { id: string } | undefined;
-  if (!existingOwner) {
-    db.prepare(`
-      INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      ownerId,
-      'system_init',
-      'System Initializer',
-      'system_init@cindermarch.internal',
-      'LOCKED_SERVICE_ACCOUNT_NO_LOGIN',
-      '["admin"]',
-      now,
-      now
-    );
-  }
-
   if (!existingWs) {
     db.prepare(`
       INSERT INTO workspaces (id, name, slug, owner_id, created_at, updated_at)
       VALUES ('ws_cindermarch', 'Cindermarch Studio', 'cindermarch', ?, ?, ?)
     `).run(ownerId, now, now);
-  } else if (kngUser && existingWs.owner_id !== kngUser.id) {
-    db.prepare("UPDATE workspaces SET owner_id = ? WHERE id = 'ws_cindermarch'").run(kngUser.id);
+  } else if (owner.username === 'KNG_MG' && existingWs.owner_id !== ownerId) {
+    db.prepare("UPDATE workspaces SET owner_id = ? WHERE id = 'ws_cindermarch'").run(ownerId);
   }
 
   // Link the owner back to the workspace once it exists (users.workspace_id is
   // a plain column, so this closes the users <-> workspaces reference cycle).
   db.prepare("UPDATE users SET workspace_id = 'ws_cindermarch', updated_at = ? WHERE id = ? AND workspace_id IS NULL").run(now, ownerId);
 
-  // Ensure KNG_MG is an owner in workspace_members if present
-  if (kngUser) {
-    db.prepare(`
-      INSERT INTO workspace_members (id, workspace_id, user_id, role, joined_at)
-      VALUES ('wm_kng_mg_cindermarch', 'ws_cindermarch', ?, 'owner', ?)
-      ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = 'owner'
-    `).run(kngUser.id, now);
-    db.prepare("UPDATE users SET workspace_id = 'ws_cindermarch' WHERE id = ?").run(kngUser.id);
-  }
+  // Ensure the resolved owner is an owner in workspace_members.
+  db.prepare(`
+    INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+    VALUES ('wm_owner_cindermarch', 'ws_cindermarch', ?, 'owner', 'active', ?)
+    ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = 'owner', status = 'active'
+  `).run(ownerId, now);
+  db.prepare("UPDATE users SET workspace_id = 'ws_cindermarch' WHERE id = ?").run(ownerId);
 
   // 3. Ensure Cindermarch AI Assistant service identity exists (NOT a human developer, NO ordinary login)
   db.prepare(`
@@ -62,7 +82,7 @@ export function seedDatabase(db = getDb()): void {
       'cindermarch_assistant',
       'Cindermarch AI Assistant',
       'assistant@cindermarch.studio',
-      'LOCKED_SERVICE_ACCOUNT_NO_LOGIN',
+      ?,
       '["developer"]',
       'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=128&q=80',
       'ws_cindermarch',
@@ -70,64 +90,64 @@ export function seedDatabase(db = getDb()): void {
       ?
     )
     ON CONFLICT(id) DO UPDATE SET display_name = 'Cindermarch AI Assistant'
-  `).run(now, now);
+  `).run(noPassword, now, now);
 
-  // 3b. Ensure studio accounts exist before projects reference them as owners
-  const restoredUsers = [
-    {
-      id: 'usr_lead',
-      username: 'lead',
-      displayName: 'Marwan Hossam',
-      email: 'lead@cindermarch.internal',
-      roles: '["developer", "reviewer", "admin"]',
-      avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=128&q=80',
-      passwordHash: '$2b$10$z6mxlHAQVyQRFZ4PjtkRMufgeXKGVSGn5nMqn5Kihz2L4tT1PFbCG' // Terminal6#Studio
-    },
-    {
-      id: 'usr_yehia',
-      username: 'yehia',
-      displayName: 'Yehia',
-      email: 'yehia@cindermarch.internal',
-      roles: '["developer", "reviewer"]',
-      avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=128&q=80',
-      passwordHash: '$2b$10$z6mxlHAQVyQRFZ4PjtkRMufgeXKGVSGn5nMqn5Kihz2L4tT1PFbCG' // Terminal6#Studio
-    },
-    {
-      id: 'usr_joe',
-      username: 'joe',
-      displayName: 'Joe',
-      email: 'joe@cindermarch.internal',
-      roles: '["developer"]',
-      avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=128&q=80',
-      passwordHash: '$2b$10$z6mxlHAQVyQRFZ4PjtkRMufgeXKGVSGn5nMqn5Kihz2L4tT1PFbCG' // Terminal6#Studio
+  // 3b. In dev auth mode, keep the three studio accounts selectable through
+  // the x-dev-user-email header. Production seeds only the owner.
+  if (authMode === 'dev') {
+    const restoredUsers = [
+      {
+        id: 'usr_lead',
+        username: 'lead',
+        displayName: 'Marwan Hossam',
+        email: 'lead@cindermarch.internal',
+        roles: '["developer", "reviewer", "admin"]',
+        avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=128&q=80'
+      },
+      {
+        id: 'usr_yehia',
+        username: 'yehia',
+        displayName: 'Yehia',
+        email: 'yehia@cindermarch.internal',
+        roles: '["developer", "reviewer"]',
+        avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=128&q=80'
+      },
+      {
+        id: 'usr_joe',
+        username: 'joe',
+        displayName: 'Joe',
+        email: 'joe@cindermarch.internal',
+        roles: '["developer"]',
+        avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=128&q=80'
+      }
+    ];
+
+    const upsertUser = db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, avatar_url, workspace_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'ws_cindermarch', ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        username = excluded.username,
+        display_name = excluded.display_name,
+        email = excluded.email,
+        roles = excluded.roles,
+        workspace_id = 'ws_cindermarch',
+        updated_at = excluded.updated_at
+    `);
+
+    const upsertMember = db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, joined_at)
+      VALUES (?, 'ws_cindermarch', ?, 'developer', ?)
+      ON CONFLICT(workspace_id, user_id) DO NOTHING
+    `);
+
+    for (const u of restoredUsers) {
+      upsertUser.run(u.id, u.username, u.displayName, u.email, noPassword, u.roles, u.avatarUrl, now, now);
+      upsertMember.run(`wm_${u.username}`, u.id, now);
     }
-  ];
-
-  const upsertUser = db.prepare(`
-    INSERT INTO users (id, username, display_name, email, password_hash, roles, avatar_url, workspace_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'ws_cindermarch', ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      username = excluded.username,
-      display_name = excluded.display_name,
-      email = excluded.email,
-      roles = excluded.roles,
-      password_hash = excluded.password_hash,
-      workspace_id = 'ws_cindermarch',
-      updated_at = excluded.updated_at
-  `);
-
-  const upsertMember = db.prepare(`
-    INSERT INTO workspace_members (id, workspace_id, user_id, role, joined_at)
-    VALUES (?, 'ws_cindermarch', ?, 'developer', ?)
-    ON CONFLICT(workspace_id, user_id) DO NOTHING
-  `);
-
-  for (const u of restoredUsers) {
-    upsertUser.run(u.id, u.username, u.displayName, u.email, u.passwordHash, u.roles, u.avatarUrl, now, now);
-    upsertMember.run(`wm_${u.username}`, u.id, now);
   }
 
   // 4. Ensure Terminal 6 and Eclipsed projects exist
+  if (authMode === 'dev') {
   db.prepare(`
     INSERT INTO projects (id, workspace_id, name, description, repository_id, status, owner_id, unity_version, target_platforms_json, created_at)
     VALUES (
@@ -244,6 +264,7 @@ export function seedDatabase(db = getDb()): void {
   for (const tm of teamMemberships) {
     upsertTm.run(tm.id, tm.teamId, tm.userId, tm.role, now);
   }
+  }
 
   // 6. Ensure default completion gates and hub settings exist
   const insertSetting = db.prepare(`
@@ -312,6 +333,7 @@ export function seedDatabase(db = getDb()): void {
   );
 
   // 9. Seed Milestones
+  if (authMode === 'dev') {
   const insertMilestone = db.prepare(`
     INSERT INTO milestones (id, project_id, title, description, target_date, owner_id, status, completion_requirements, completed_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -644,6 +666,7 @@ export function seedDatabase(db = getDb()): void {
     todayDate,
     now
   );
+  }
 
   console.log('[Seed] Database initialized with Cindermarch Studio members, teams, and studio operating system entities.');
 }

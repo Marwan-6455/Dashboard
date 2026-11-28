@@ -3,7 +3,9 @@
   "version": "1.0.0",
   "description": "Backend API for Cindermarch Engine Hub",
   "private": true,
-  "engines": { "node": ">=22.5.0" },
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "type": "module",
   "main": "dist/server.js",
   "scripts": {
@@ -14,16 +16,15 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "bcryptjs": "^3.0.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "jose": "^6.2.18",
     "multer": "^1.4.5-lts.1",
     "uuid": "^11.1.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
-    "@types/bcryptjs": "^2.4.6",
     "@types/cookie-parser": "^1.4.8",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",

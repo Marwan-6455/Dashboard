@@ -14,5 +14,13 @@ services:
         value: production
       - key: PORT
         value: 3001
+      - key: AUTH_MODE
+        value: access
+      - key: CF_ACCESS_TEAM_DOMAIN
+        sync: false
+      - key: CF_ACCESS_AUD
+        sync: false
+      - key: INITIAL_OWNER_EMAIL
+        sync: false
       - key: TEST_INGEST_API_KEY
         sync: false

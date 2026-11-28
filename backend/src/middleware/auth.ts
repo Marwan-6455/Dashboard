@@ -1,197 +1,164 @@
 import { Request, Response, NextFunction } from 'express';
-import crypto from 'node:crypto';
 import { getDb } from '../db/connection.js';
 import { User, UserRole } from '../types/index.js';
+import {
+  getAuthMode,
+  getDevUserEmail,
+  verifyAccessJwt
+} from '../auth/accessJwt.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: User;
-  csrfToken?: string;
 }
 
-// In-memory or database-backed active sessions
-// Map session token -> { userId, expiresAt, csrfToken }
-const activeSessions = new Map<string, { userId: string; expiresAt: number; csrfToken: string | null }>();
+/**
+ * Custom header the frontend always sends. Cloudflare Access authenticates the
+ * user, and this header plus the Origin check protects state-changing requests
+ * from cross-site form/fetch submissions.
+ */
+export const MUTATION_REQUEST_HEADER = 'x-cindermarch-request';
+export const MUTATION_REQUEST_HEADER_VALUE = '1';
 
-const CSRF_ERROR = 'Invalid or missing CSRF token.';
+function normalizeOrigin(value: string): string {
+  return value.trim().replace(/\/+$/, '');
+}
 
-// Constant-time comparison. Both values must have the same length before
-// timingSafeEqual is called, otherwise it throws.
-function csrfTokensMatch(supplied: string, expected: string): boolean {
-  const suppliedBuffer = Buffer.from(supplied, 'utf8');
-  const expectedBuffer = Buffer.from(expected, 'utf8');
-  if (suppliedBuffer.length !== expectedBuffer.length) {
+function getClientOrigin(): string {
+  return normalizeOrigin(process.env.CLIENT_ORIGIN || 'http://localhost:5173');
+}
+
+function mutationRequestIsTrusted(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    return true;
+  }
+
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || normalizeOrigin(origin) !== getClientOrigin()) {
     return false;
   }
-  return crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+
+  const requestHeader = req.headers[MUTATION_REQUEST_HEADER];
+  return typeof requestHeader === 'string' && requestHeader === MUTATION_REQUEST_HEADER_VALUE;
 }
 
-export function createSession(userId: string): { sessionToken: string; csrfToken: string } {
-  const sessionToken = crypto.randomBytes(32).toString('hex');
-  const csrfToken = crypto.randomBytes(32).toString('hex');
-  const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 days
-
-  activeSessions.set(sessionToken, { userId, expiresAt, csrfToken });
+export async function authMiddleware(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
-    const db = getDb();
-    db.prepare(`
-      INSERT INTO user_sessions (token, user_id, csrf_token, created_at, expires_at)
-      VALUES (?, ?, ?, datetime('now'), ?)
-      ON CONFLICT(token) DO UPDATE SET expires_at = excluded.expires_at
-    `).run(sessionToken, userId, csrfToken, expiresAt);
-  } catch {
-    // Fall back to memory session if table does not exist
-  }
-  return { sessionToken, csrfToken };
-}
+    const mode = getAuthMode();
+    let email: string;
 
-export function destroySession(sessionToken: string): void {
-  activeSessions.delete(sessionToken);
-  try {
-    const db = getDb();
-    db.prepare('DELETE FROM user_sessions WHERE token = ?').run(sessionToken);
-  } catch {}
-}
-
-export function invalidateUserSessions(userId: string): void {
-  for (const [token, session] of activeSessions.entries()) {
-    if (session.userId === userId) {
-      activeSessions.delete(token);
-    }
-  }
-  try {
-    const db = getDb();
-    db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
-  } catch {}
-}
-
-export function authMiddleware(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const authHeader = req.headers['authorization'];
-  const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-  const cookieToken = req.cookies?.cm_session;
-  const headerToken = req.headers['x-session-token'];
-  const sessionToken = cookieToken || headerToken || bearerToken;
-
-  if (!sessionToken || typeof sessionToken !== 'string') {
-    res.status(401).json({ error: 'Authentication required. Please log in.' });
-    return;
-  }
-
-  // Cookie sessions are sent automatically by the browser and therefore need
-  // CSRF protection. Explicit header auth (x-session-token / Bearer) does not.
-  const sessionSource: 'cookie' | 'header' =
-    typeof cookieToken === 'string' && cookieToken.length > 0 ? 'cookie' : 'header';
-
-  let session = activeSessions.get(sessionToken);
-  if (!session) {
-    try {
-      const db = getDb();
-      const row = db.prepare('SELECT user_id, expires_at, csrf_token FROM user_sessions WHERE token = ?').get(sessionToken) as { user_id: string; expires_at: number; csrf_token: string | null } | undefined;
-      if (row) {
-        session = { userId: row.user_id, expiresAt: Number(row.expires_at), csrfToken: row.csrf_token ?? null };
-        activeSessions.set(sessionToken, session);
+    if (mode === 'dev') {
+      email = getDevUserEmail(req.headers['x-dev-user-email']);
+      if (!email) {
+        res.status(401).json({
+          error: 'Authentication required. Set x-dev-user-email or DEV_USER_EMAIL in dev mode.'
+        });
+        return;
       }
-    } catch {}
-  }
+    } else {
+      const tokenHeader = req.headers['cf-access-jwt-assertion'];
+      const token = typeof tokenHeader === 'string' ? tokenHeader.trim() : '';
 
-  if (!session || session.expiresAt < Date.now()) {
-    if (session) {
-      activeSessions.delete(sessionToken);
+      if (!token) {
+        res.status(401).json({
+          error: 'Authentication required. Sign in through Cloudflare Access.'
+        });
+        return;
+      }
+
       try {
-        const db = getDb();
-        db.prepare('DELETE FROM user_sessions WHERE token = ?').run(sessionToken);
-      } catch {}
+        const payload = await verifyAccessJwt(token);
+        email = String(payload.email).trim().toLowerCase();
+      } catch {
+        res.status(401).json({ error: 'Invalid or expired Cloudflare Access token.' });
+        return;
+      }
     }
-    res.status(401).json({ error: 'Session expired or invalid. Please log in again.' });
-    return;
-  }
 
-  const db = getDb();
-  const stmt = db.prepare('SELECT * FROM users WHERE id = ?');
-  const user = stmt.get(session.userId) as User | undefined;
+    const db = getDb();
+    const user = db
+      .prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)')
+      .get(email) as User | undefined;
 
-  if (!user) {
-    activeSessions.delete(sessionToken);
-    try {
-      db.prepare('DELETE FROM user_sessions WHERE token = ?').run(sessionToken);
-    } catch {}
-    res.status(401).json({ error: 'User not found.' });
-    return;
-  }
-
-  req.user = user;
-
-  // CSRF verification for state-changing requests. Only cookie-authenticated
-  // sessions are checked; explicit header auth is not sent automatically by
-  // browsers and therefore cannot be forged cross-site.
-  const method = req.method.toUpperCase();
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && sessionSource === 'cookie') {
-    const csrfHeader = req.headers['x-csrf-token'];
-    const suppliedToken = typeof csrfHeader === 'string' ? csrfHeader : null;
-    const storedToken = session.csrfToken;
-
-    if (!suppliedToken || !storedToken || !csrfTokensMatch(suppliedToken, storedToken)) {
-      res.status(403).json({ error: CSRF_ERROR });
+    if (!user) {
+      res.status(403).json({
+        error: 'Your account is not registered in this workspace.'
+      });
       return;
     }
-  }
 
-  // Workspace suspension check for protected workspace resources
-  const url = (req.baseUrl || '') + (req.path || '');
-  if (
-    !url.startsWith('/api/auth') &&
-    !url.startsWith('/api/strikes/my-status') &&
-    !url.startsWith('/api/strikes/workspace-entry') &&
-    !url.includes('/dispute') &&
-    !url.startsWith('/health')
-  ) {
-    const workspaceId = user.workspace_id || 'ws_cindermarch';
-    const db = getDb();
-    try {
-      const member = db.prepare(`
-        SELECT role, is_suspended, suspension_reason, suspended_at, status
-        FROM workspace_members
-        WHERE workspace_id = ? AND user_id = ?
-      `).get(workspaceId, user.id) as any;
+    req.user = user;
 
-      if (!member) {
-        res.status(403).json({
-          error: 'Access denied: You are not an authorized member of this workspace.',
-          noMembership: true
-        });
-        return;
-      }
-
-      if (member.is_suspended === 1 || member.status === 'suspended') {
-        res.status(403).json({
-          error: `Workspace membership suspended: ${member.suspension_reason || 'Account suspended by Studio Administration.'}`,
-          isSuspended: true,
-          suspensionReason: member.suspension_reason || 'Account suspended by Studio Administration.',
-          suspendedAt: member.suspended_at
-        });
-        return;
-      }
-
-      if (member.status === 'pending_approval') {
-        res.status(403).json({
-          error: 'Workspace membership pending administrator approval. Please wait for the Primary Owner or a Super Admin to approve your account.',
-          isPendingApproval: true
-        });
-        return;
-      }
-
-      if (member.status === 'rejected') {
-        res.status(403).json({
-          error: 'Workspace membership request was rejected by Studio Administration.',
-          isRejected: true
-        });
-        return;
-      }
-    } catch {
-      // Graceful fallback if table/column in migration is pending
+    if (!mutationRequestIsTrusted(req)) {
+      res.status(403).json({
+        error: 'Request rejected: missing or invalid Origin or request header.'
+      });
+      return;
     }
-  }
 
-  next();
+    // Workspace suspension check for protected workspace resources
+    const url = (req.baseUrl || '') + (req.path || '');
+    if (
+      !url.startsWith('/api/auth') &&
+      !url.startsWith('/api/strikes/my-status') &&
+      !url.startsWith('/api/strikes/workspace-entry') &&
+      !url.includes('/dispute') &&
+      !url.startsWith('/health')
+    ) {
+      const workspaceId = user.workspace_id || 'ws_cindermarch';
+      try {
+        const member = db.prepare(`
+          SELECT role, is_suspended, suspension_reason, suspended_at, status
+          FROM workspace_members
+          WHERE workspace_id = ? AND user_id = ?
+        `).get(workspaceId, user.id) as any;
+
+        if (!member) {
+          res.status(403).json({
+            error: 'Access denied: You are not an authorized member of this workspace.',
+            noMembership: true
+          });
+          return;
+        }
+
+        if (member.is_suspended === 1 || member.status === 'suspended') {
+          res.status(403).json({
+            error: `Workspace membership suspended: ${member.suspension_reason || 'Account suspended by Studio Administration.'}`,
+            isSuspended: true,
+            suspensionReason: member.suspension_reason || 'Account suspended by Studio Administration.',
+            suspendedAt: member.suspended_at
+          });
+          return;
+        }
+
+        if (member.status === 'pending_approval') {
+          res.status(403).json({
+            error: 'Workspace membership pending administrator approval. Please wait for the Primary Owner or a Super Admin to approve your account.',
+            isPendingApproval: true
+          });
+          return;
+        }
+
+        if (member.status === 'rejected') {
+          res.status(403).json({
+            error: 'Workspace membership request was rejected by Studio Administration.',
+            isRejected: true
+          });
+          return;
+        }
+      } catch {
+        // Graceful fallback if table/column in migration is pending
+      }
+    }
+
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 export function requireRole(allowedRoles: UserRole[]) {

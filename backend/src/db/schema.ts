@@ -345,17 +345,8 @@ CREATE TABLE IF NOT EXISTS scheduled_reminders (
 CREATE INDEX IF NOT EXISTS idx_rem_due ON scheduled_reminders(status, scheduled_for);
 CREATE INDEX IF NOT EXISTS idx_rem_task ON scheduled_reminders(task_id);
 
--- User Sessions table (Persistent auth sessions)
-CREATE TABLE IF NOT EXISTS user_sessions (
-  token TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  csrf_token TEXT,
-  created_at TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_sessions_token ON user_sessions(token);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
+-- User sessions are no longer stored: authentication is delegated to
+-- Cloudflare Access and validated as a signed JWT on every request.
 
 -- Deadline Strikes table
 CREATE TABLE IF NOT EXISTS strikes (

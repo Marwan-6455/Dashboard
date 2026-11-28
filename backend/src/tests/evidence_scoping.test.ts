@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_SQL } from '../db/schema.js';
 import { runMigrations } from '../db/migrations.js';
 import { setDbForTesting } from '../db/connection.js';
-import { createSession } from '../middleware/auth.js';
+import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 import { evidenceRouter } from '../routes/evidenceRoutes.js';
 import {
   createEvidence,
@@ -24,6 +24,7 @@ describe('Evidence workspace scoping and authorization', () => {
   let app: express.Express;
 
   beforeEach(() => {
+    enableDevAuth();
     db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec(SCHEMA_SQL);
@@ -245,28 +246,29 @@ describe('Evidence workspace scoping and authorization', () => {
   });
 
   describe('HTTP routes', () => {
-    function authHeader(userId: string): [string, string] {
-      return ['x-session-token', createSession(userId).sessionToken];
+    function authHeaders(userId: string): Record<string, string> {
+      const row = db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string };
+      return devAuthHeaders(row.email);
     }
 
     it('returns 403 for cross-workspace evidence and 404 for missing evidence', async () => {
-      const [header, token] = authHeader('usr_dev');
+      const headers = authHeaders('usr_dev');
 
-      const cross = await request(app).get('/api/evidence/ev_other').set(header, token);
+      const cross = await request(app).get('/api/evidence/ev_other').set(headers);
       expect(cross.status).toBe(403);
 
-      const missing = await request(app).get('/api/evidence/ev_missing').set(header, token);
+      const missing = await request(app).get('/api/evidence/ev_missing').set(headers);
       expect(missing.status).toBe(404);
 
-      const own = await request(app).get('/api/evidence/ev_main').set(header, token);
+      const own = await request(app).get('/api/evidence/ev_main').set(headers);
       expect(own.status).toBe(200);
       expect(own.body.evidence.id).toBe('ev_main');
     });
 
     it('does not leak cross-workspace evidence through the list endpoint', async () => {
-      const [header, token] = authHeader('usr_dev');
+      const headers = authHeaders('usr_dev');
 
-      const res = await request(app).get('/api/evidence').set(header, token);
+      const res = await request(app).get('/api/evidence').set(headers);
       const ids = res.body.evidence.map((row: any) => row.id);
 
       expect(res.status).toBe(200);
@@ -275,27 +277,27 @@ describe('Evidence workspace scoping and authorization', () => {
     });
 
     it('enforces delete authorization with 403 and 404 responses', async () => {
-      const [header, token] = authHeader('usr_dev2');
+      const headers2 = authHeaders('usr_dev2');
 
-      const denied = await request(app).delete('/api/evidence/ev_main').set(header, token);
+      const denied = await request(app).delete('/api/evidence/ev_main').set(headers2);
       expect(denied.status).toBe(403);
 
-      const missing = await request(app).delete('/api/evidence/ev_missing').set(header, token);
+      const missing = await request(app).delete('/api/evidence/ev_missing').set(headers2);
       expect(missing.status).toBe(404);
 
-      const [uploaderHeader, uploaderToken] = authHeader('usr_dev');
+      const uploaderHeaders = authHeaders('usr_dev');
       const allowed = await request(app)
         .delete('/api/evidence/ev_main')
-        .set(uploaderHeader, uploaderToken);
+        .set(uploaderHeaders);
       expect(allowed.status).toBe(200);
     });
 
     it('rejects uploads attached to a task in another workspace', async () => {
-      const [header, token] = authHeader('usr_dev');
+      const headers = authHeaders('usr_dev');
 
       const cross = await request(app)
         .post('/api/evidence/upload')
-        .set(header, token)
+        .set(headers)
         .field('taskId', 'task_other')
         .field('description', 'Cross-workspace proof')
         .field('externalUrl', 'https://example.test/proof');
@@ -304,7 +306,7 @@ describe('Evidence workspace scoping and authorization', () => {
 
       const missing = await request(app)
         .post('/api/evidence/upload')
-        .set(header, token)
+        .set(headers)
         .field('taskId', 'task_missing')
         .field('description', 'Missing task proof')
         .field('externalUrl', 'https://example.test/proof');
@@ -313,7 +315,7 @@ describe('Evidence workspace scoping and authorization', () => {
 
       const valid = await request(app)
         .post('/api/evidence/upload')
-        .set(header, token)
+        .set(headers)
         .field('taskId', 'task_main')
         .field('description', 'Valid proof')
         .field('externalUrl', 'https://example.test/proof');

@@ -1,33 +1,16 @@
 import { Router, Request, Response } from 'express';
-import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
-import { AuthenticatedRequest, authMiddleware, createSession, destroySession } from '../middleware/auth.js';
-import { authRateLimiter } from '../middleware/rateLimiter.js';
-import { User, UserRole, Workspace } from '../types/index.js';
+import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
+import { User, UserRole } from '../types/index.js';
 import { AdminService } from '../services/adminService.js';
 
 export const authRouter = Router();
 
-const loginSchema = z.object({
-  username: z.string().min(1, 'Username or email is required'),
-  password: z.string().min(1, 'Password is required')
-});
-
-const signupSchema = z.object({
-  username: z.string().min(3, 'Username must be at least 3 characters').regex(/^[a-zA-Z0-9_-]+$/, 'Username can only contain alphanumeric characters, hyphens and underscores'),
-  email: z.string().email('Invalid email address'),
-  displayName: z.string().min(2, 'Display name must be at least 2 characters'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-  invitationToken: z.string().optional()
-});
-
 const profileSchema = z.object({
   displayName: z.string().min(2).optional(),
-  avatarUrl: z.string().optional(),
-  currentPassword: z.string().optional(),
-  newPassword: z.string().min(6).optional()
+  avatarUrl: z.string().optional()
 });
 
 const inviteSchema = z.object({
@@ -46,266 +29,6 @@ function getUserWorkspaces(userId: string, db = getDb()): Array<{ id: string; na
   `);
   return stmt.all(userId) as Array<{ id: string; name: string; slug: string; role: UserRole }>;
 }
-
-// POST /api/auth/login
-authRouter.post('/login', authRateLimiter(10, 60000), (req: Request, res: Response): void => {
-  const parseResult = loginSchema.safeParse(req.body);
-  if (!parseResult.success) {
-    res.status(400).json({ error: parseResult.error.errors[0].message });
-    return;
-  }
-
-  const { username, password } = parseResult.data;
-  const db = getDb();
-  const trimmed = username.trim();
-  const stmt = db.prepare(`
-    SELECT * FROM users 
-    WHERE LOWER(username) = LOWER(?) 
-       OR LOWER(email) = LOWER(?) 
-       OR (id = 'usr_lead' AND LOWER(?) IN ('marwan', 'marwan hossam', 'marwan_hossam', 'lead', 'engine lead'))
-       OR (id = 'usr_joe' AND LOWER(?) IN ('joe', 'joe dev'))
-       OR (id = 'usr_yehia' AND LOWER(?) IN ('yehia', 'yehia dev'))
-  `);
-  const user = stmt.get(trimmed, trimmed, trimmed, trimmed, trimmed) as User | undefined;
-
-  if (!user) {
-    res.status(401).json({ error: 'Invalid username or password.' });
-    return;
-  }
-
-  const validPassword = bcrypt.compareSync(password, user.password_hash);
-  if (!validPassword) {
-    res.status(401).json({ error: 'Invalid username or password.' });
-    return;
-  }
-
-  const { sessionToken, csrfToken } = createSession(user.id);
-
-  // Set secure HTTP-only session cookie
-  res.cookie('cm_session', sessionToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000
-  });
-
-  // Set CSRF cookie accessible to frontend JS
-  res.cookie('cm_csrf', csrfToken, {
-    httpOnly: false,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000
-  });
-
-  const workspaces = getUserWorkspaces(user.id, db);
-  const activeWorkspace = workspaces.find(w => w.id === user.workspace_id) || workspaces[0] || null;
-
-  res.json({
-    user: {
-      id: user.id,
-      username: user.username,
-      displayName: user.display_name,
-      email: user.email,
-      roles: JSON.parse(user.roles),
-      avatarUrl: user.avatar_url || null,
-      workspaceId: activeWorkspace ? activeWorkspace.id : null
-    },
-    workspaces,
-    activeWorkspace,
-    sessionToken,
-    csrfToken
-  });
-});
-
-// POST /api/auth/signup
-authRouter.post('/signup', authRateLimiter(5, 60000), (req: Request, res: Response): void => {
-  const parseResult = signupSchema.safeParse(req.body);
-  if (!parseResult.success) {
-    res.status(400).json({ error: parseResult.error.errors[0].message });
-    return;
-  }
-
-  const { username, email, displayName, password, invitationToken } = parseResult.data;
-  const db = getDb();
-
-  // Check if username or email already taken
-  const checkStmt = db.prepare('SELECT id, username, email FROM users WHERE username = ? OR email = ?');
-  const existing = checkStmt.get(username, email) as { id: string; username: string; email: string } | undefined;
-  if (existing) {
-    if (existing.username.toLowerCase() === username.toLowerCase()) {
-      res.status(400).json({ error: 'Username is already taken.' });
-      return;
-    }
-    res.status(400).json({ error: 'Email is already registered.' });
-    return;
-  }
-
-  const userId = `usr_${Date.now()}_${uuidv4().slice(0, 8)}`;
-  const passwordHash = bcrypt.hashSync(password, 10);
-  const now = new Date().toISOString();
-
-  // Mandatory: Every newly registered account receives the 'developer' role by default
-  const defaultRoles: UserRole[] = ['developer'];
-
-  let targetWorkspaceId = 'ws_cindermarch';
-  let assignedMemberRole: UserRole = 'developer';
-  let memberStatus: 'active' | 'pending_approval' = 'pending_approval';
-
-  // Check invitation if supplied
-  if (invitationToken && invitationToken.trim()) {
-    const invStmt = db.prepare(`
-      SELECT * FROM workspace_invitations 
-      WHERE invitation_token = ? AND status = 'pending'
-    `);
-    const inv = invStmt.get(invitationToken.trim()) as any;
-
-    if (!inv) {
-      res.status(400).json({ error: 'Invalid or expired invitation token.' });
-      return;
-    }
-
-    if (new Date(inv.expires_at).getTime() < Date.now()) {
-      db.prepare("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?").run(inv.id);
-      res.status(400).json({ error: 'This invitation token has expired.' });
-      return;
-    }
-
-    targetWorkspaceId = inv.workspace_id;
-    assignedMemberRole = inv.role || 'developer';
-
-    // Apex Authority can never be granted via an invitation
-    if (assignedMemberRole === 'owner') {
-      assignedMemberRole = 'developer';
-    }
-
-    // If inviting as super_admin, verify slot capacity (< 2 appointed Super Admins)
-    if (assignedMemberRole === 'super_admin') {
-      const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(targetWorkspaceId) as any;
-      const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
-      const currentSuperAdmins = (db.prepare(`
-        SELECT COUNT(*) as c FROM workspace_members 
-        WHERE workspace_id = ? AND role = 'super_admin' AND user_id != ?
-      `).get(targetWorkspaceId, primaryOwnerId) as any)?.c || 0;
-
-      if (currentSuperAdmins >= 2) {
-        res.status(400).json({ error: 'Super Admin slot limit reached: Exactly two Super Admin accounts can be appointed.' });
-        return;
-      }
-    }
-
-    memberStatus = 'active';
-
-    // Mark invitation accepted
-    db.prepare("UPDATE workspace_invitations SET status = 'accepted' WHERE id = ?").run(inv.id);
-
-    // If invitation specified a team, add member to that team
-    if (inv.team_id) {
-      db.prepare(`
-        INSERT INTO team_members (id, team_id, user_id, role, joined_at)
-        VALUES (?, ?, ?, 'member', ?)
-        ON CONFLICT(team_id, user_id) DO NOTHING
-      `).run(`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now);
-    }
-  }
-
-  // Insert user with default developer role
-  db.prepare(`
-    INSERT INTO users (id, username, display_name, email, password_hash, roles, avatar_url, workspace_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, null, ?, ?, ?)
-  `).run(
-    userId,
-    username,
-    displayName,
-    email,
-    passwordHash,
-    JSON.stringify(defaultRoles),
-    targetWorkspaceId,
-    now,
-    now
-  );
-
-  // Insert into workspace_members (pending_approval if uninvited, active if invited)
-  db.prepare(`
-    INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(
-    `wm_${Date.now()}_${uuidv4().slice(0, 8)}`,
-    targetWorkspaceId,
-    userId,
-    assignedMemberRole,
-    memberStatus,
-    now
-  );
-
-  // Record audit log for account creation
-  AdminService.logAudit({
-    workspaceId: targetWorkspaceId,
-    actorId: userId,
-    actorName: displayName,
-    action: 'account_created',
-    targetType: 'user',
-    targetId: userId,
-    targetName: displayName,
-    details: {
-      username,
-      email: email.toLowerCase(),
-      hasInvitation: Boolean(invitationToken && invitationToken.trim()),
-      role: assignedMemberRole,
-      status: memberStatus
-    },
-    reason: invitationToken && invitationToken.trim()
-      ? 'Registered account with authorized studio invitation.'
-      : 'Registered account with default developer role; pending workspace approval.'
-  });
-
-  // Auto-login
-  const { sessionToken, csrfToken } = createSession(userId);
-
-  res.cookie('cm_session', sessionToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000
-  });
-
-  res.cookie('cm_csrf', csrfToken, {
-    httpOnly: false,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000
-  });
-
-  const workspaces = getUserWorkspaces(userId, db);
-  const activeWorkspace = workspaces.find(w => w.id === targetWorkspaceId) || workspaces[0] || null;
-
-  res.status(201).json({
-    user: {
-      id: userId,
-      username,
-      displayName,
-      email,
-      roles: defaultRoles,
-      avatarUrl: null,
-      workspaceId: targetWorkspaceId
-    },
-    workspaces,
-    activeWorkspace,
-    sessionToken,
-    csrfToken
-  });
-});
-
-// POST /api/auth/logout
-authRouter.post('/logout', (req: AuthenticatedRequest, res: Response): void => {
-  const sessionToken = req.cookies?.cm_session || req.headers['x-session-token'];
-  if (sessionToken && typeof sessionToken === 'string') {
-    destroySession(sessionToken);
-  }
-
-  res.clearCookie('cm_session');
-  res.clearCookie('cm_csrf');
-  res.json({ message: 'Logged out successfully.' });
-});
 
 // GET /api/auth/me
 authRouter.get('/me', authMiddleware, (req: AuthenticatedRequest, res: Response): void => {
@@ -346,23 +69,9 @@ authRouter.patch('/profile', authMiddleware, (req: AuthenticatedRequest, res: Re
     return;
   }
 
-  const { displayName, avatarUrl, currentPassword, newPassword } = parseResult.data;
+  const { displayName, avatarUrl } = parseResult.data;
   const db = getDb();
   const now = new Date().toISOString();
-
-  if (newPassword) {
-    if (!currentPassword) {
-      res.status(400).json({ error: 'Current password is required to set a new password.' });
-      return;
-    }
-    const validCurrent = bcrypt.compareSync(currentPassword, req.user.password_hash);
-    if (!validCurrent) {
-      res.status(400).json({ error: 'Incorrect current password.' });
-      return;
-    }
-    const newHash = bcrypt.hashSync(newPassword, 10);
-    db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(newHash, now, req.user.id);
-  }
 
   const nextDisplayName = displayName !== undefined ? displayName : req.user.display_name;
   const nextAvatarUrl = avatarUrl !== undefined ? avatarUrl : req.user.avatar_url;
@@ -514,7 +223,7 @@ authRouter.post('/workspace/invite', authMiddleware, (req: AuthenticatedRequest,
       teamId: teamId || null,
       invitationToken,
       expiresAt,
-      inviteUrl: `/signup?invite=${invitationToken}`
+      inviteUrl: `/?invite=${invitationToken}`
     }
   });
 });
@@ -685,4 +394,3 @@ authRouter.post('/invitations/accept', authMiddleware, (req: AuthenticatedReques
     workspaces
   });
 });
-

@@ -21,7 +21,12 @@ async function verifyPhoenixStability() {
   });
 
   const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 }
+    viewport: { width: 1440, height: 900 },
+    extraHTTPHeaders: {
+      'x-dev-user-email': 'lead@cindermarch.studio',
+      'Origin': 'http://localhost:5173',
+      'x-cindermarch-request': '1'
+    }
   });
   const page = await context.newPage();
 
@@ -38,25 +43,9 @@ async function verifyPhoenixStability() {
   });
 
   try {
-    // 1. Login & Navigate to Dashboard
-    console.log('\n[1/12] Loading Engine Hub and signing in...');
+    // 1. Navigate to Dashboard (requires AUTH_MODE=dev on backend)
+    console.log('\n[1/12] Loading Engine Hub...');
     await page.goto('http://localhost:5173', { waitUntil: 'networkidle', timeout: 15000 });
-
-    const leadBtn = page.locator('button:has-text("Engine Lead")');
-    if (await leadBtn.isVisible()) {
-      await leadBtn.click();
-    } else {
-      const usernameInput = page.locator('input[type="text"]').first();
-      if (await usernameInput.isVisible()) {
-        await usernameInput.fill('lead');
-        await page.fill('input[type="password"]', 'Terminal6#Studio');
-      }
-    }
-
-    const signInBtn = page.locator('button:has-text("Sign In to Hub")');
-    if (await signInBtn.isVisible()) {
-      await signInBtn.click();
-    }
     await page.waitForSelector('.top-header', { timeout: 10000 });
     console.log('  - Authenticated and redirected to workspace header.');
 

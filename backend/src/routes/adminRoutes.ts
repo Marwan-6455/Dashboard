@@ -155,15 +155,10 @@ adminRouter.get('/members', (req: AuthenticatedRequest, res: Response): void => 
 // POST /api/admin/super-admins/appoint (Primary Owner only, capped at 2)
 adminRouter.post('/super-admins/appoint', (req: AuthenticatedRequest, res: Response): void => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-  const { targetUserId, passwordConfirmation, reason } = req.body;
+  const { targetUserId, reason } = req.body;
 
   if (!targetUserId) {
     res.status(400).json({ error: 'targetUserId is required.' });
-    return;
-  }
-
-  if (!passwordConfirmation) {
-    res.status(400).json({ error: 'Primary Owner password confirmation is required for sensitive Super Admin promotions.' });
     return;
   }
 
@@ -172,15 +167,12 @@ adminRouter.post('/super-admins/appoint', (req: AuthenticatedRequest, res: Respo
       workspaceId,
       actorId: req.user!.id,
       targetUserId,
-      passwordConfirmation,
       reason
     });
     res.json(result);
   } catch (err: any) {
     const status = err.message.includes('Access denied')
       ? 403
-      : err.message.includes('Reauthentication failed')
-      ? 401
       : 400;
     res.status(status).json({ error: err.message });
   }
@@ -189,15 +181,10 @@ adminRouter.post('/super-admins/appoint', (req: AuthenticatedRequest, res: Respo
 // POST /api/admin/super-admins/revoke (Primary Owner only)
 adminRouter.post('/super-admins/revoke', (req: AuthenticatedRequest, res: Response): void => {
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
-  const { targetUserId, passwordConfirmation, reason } = req.body;
+  const { targetUserId, reason } = req.body;
 
   if (!targetUserId) {
     res.status(400).json({ error: 'targetUserId is required.' });
-    return;
-  }
-
-  if (!passwordConfirmation) {
-    res.status(400).json({ error: 'Primary Owner password confirmation is required to revoke Super Admin status.' });
     return;
   }
 
@@ -206,15 +193,12 @@ adminRouter.post('/super-admins/revoke', (req: AuthenticatedRequest, res: Respon
       workspaceId,
       actorId: req.user!.id,
       targetUserId,
-      passwordConfirmation,
       reason
     });
     res.json(result);
   } catch (err: any) {
     const status = err.message.includes('Access denied')
       ? 403
-      : err.message.includes('Reauthentication failed')
-      ? 401
       : 400;
     res.status(status).json({ error: err.message });
   }

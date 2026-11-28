@@ -3,6 +3,7 @@ try {
 } catch {}
 
 import { app } from './app.js';
+import { assertAuthEnvironment } from './auth/accessJwt.js';
 import { getDb } from './db/connection.js';
 import { runMigrations } from './db/migrations.js';
 import { seedDatabase } from './db/seed.js';
@@ -11,6 +12,10 @@ import { startDeadlineStrikeWorker } from './services/strikeWorker.js';
 const PORT = process.env.PORT || 3001;
 
 function bootstrap() {
+  // Fail closed: access mode requires the team domain and AUD tag, and dev mode
+  // must never run in production.
+  assertAuthEnvironment();
+
   const db = getDb();
   console.log('[Database] Running migrations...');
   runMigrations(db);

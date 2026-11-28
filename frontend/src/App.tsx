@@ -16,7 +16,7 @@ import { EvidencePage } from './pages/EvidencePage.js';
 import { IntegrationsPage } from './pages/IntegrationsPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { StrikesPage } from './pages/StrikesPage.js';
-import { LoginPage } from './pages/LoginPage.js';
+import { AccessDeniedPage } from './pages/AccessDeniedPage.js';
 import { ProjectsPage } from './pages/ProjectsPage.js';
 import { BugTrackerPage } from './pages/BugTrackerPage.js';
 import { AssetVaultPage } from './pages/AssetVaultPage.js';
@@ -35,7 +35,7 @@ import { Task, WorkspaceEntryWarning } from './types/index.js';
 import { apiRequest } from './api/client.js';
 
 export const App: React.FC = () => {
-  const { user, isLoading, logout, activeWorkspace } = useAuth();
+  const { user, isLoading, accessDenied, logout, activeWorkspace } = useAuth();
 
   const isSuperAdminOrOwner =
     user?.roles?.includes('owner') ||
@@ -159,8 +159,8 @@ export const App: React.FC = () => {
     );
   }
 
-  if (!user) {
-    return <LoginPage />;
+  if (accessDenied) {
+    return <AccessDeniedPage />;
   }
 
   if (isSuspended) {

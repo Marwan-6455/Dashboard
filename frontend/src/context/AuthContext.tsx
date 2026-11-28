@@ -9,23 +9,13 @@ interface AuthContextType {
   notifications: NotificationItem[];
   unreadNotificationsCount: number;
   isLoading: boolean;
+  accessDenied: boolean;
   activeProjectId: string;
   setActiveProjectId: (projectId: string) => void;
-  login: (username: string, password?: string) => Promise<void>;
-  signup: (data: {
-    username: string;
-    email: string;
-    displayName: string;
-    password: string;
-    invitationToken?: string;
-    workspaceName?: string;
-  }) => Promise<void>;
   logout: () => Promise<void>;
   updateProfile: (data: {
     displayName?: string;
     avatarUrl?: string;
-    currentPassword?: string;
-    newPassword?: string;
   }) => Promise<void>;
   switchWorkspace: (workspaceId: string) => Promise<void>;
   refreshNotifications: () => Promise<void>;
@@ -46,6 +36,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [accessDenied, setAccessDenied] = useState<boolean>(false);
   const [activeProjectId, setActiveProjectIdState] = useState<string>(() => {
     const saved = localStorage.getItem('cindermarch_active_project');
     if (saved === 'blue-note-lounge') {
@@ -77,10 +68,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(data.user);
       setActiveWorkspace(data.activeWorkspace || null);
       setWorkspaces(data.workspaces || []);
-    } catch {
+      setAccessDenied(false);
+    } catch (err: any) {
       setUser(null);
       setActiveWorkspace(null);
       setWorkspaces([]);
+      if (
+        err?.status === 403 &&
+        typeof err?.message === 'string' &&
+        err.message.toLowerCase().includes('not registered')
+      ) {
+        setAccessDenied(true);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -98,62 +97,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [user, refreshNotifications]);
 
-  const login = async (username: string, password = 'Terminal6#Studio') => {
-    setIsLoading(true);
-    try {
-      const data = await apiRequest('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ username, password })
-      });
-      setUser(data.user);
-      setActiveWorkspace(data.activeWorkspace || null);
-      setWorkspaces(data.workspaces || []);
-      await refreshNotifications();
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const signup = async (data: {
-    username: string;
-    email: string;
-    displayName: string;
-    password: string;
-    invitationToken?: string;
-    workspaceName?: string;
-  }) => {
-    setIsLoading(true);
-    try {
-      const res = await apiRequest('/api/auth/signup', {
-        method: 'POST',
-        body: JSON.stringify(data)
-      });
-      setUser(res.user);
-      setActiveWorkspace(res.activeWorkspace || null);
-      setWorkspaces(res.workspaces || []);
-      await refreshNotifications();
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const logout = async () => {
-    try {
-      await apiRequest('/api/auth/logout', { method: 'POST' });
-    } finally {
-      setUser(null);
-      setActiveWorkspace(null);
-      setWorkspaces([]);
-      setNotifications([]);
-      setUnreadNotificationsCount(0);
-    }
+    setUser(null);
+    setActiveWorkspace(null);
+    setWorkspaces([]);
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    window.location.href = '/cdn-cgi/access/logout';
   };
 
   const updateProfile = async (data: {
     displayName?: string;
     avatarUrl?: string;
-    currentPassword?: string;
-    newPassword?: string;
   }) => {
     const res = await apiRequest('/api/auth/profile', {
       method: 'PATCH',
@@ -224,10 +179,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notifications,
         unreadNotificationsCount,
         isLoading,
+        accessDenied,
         activeProjectId,
         setActiveProjectId,
-        login,
-        signup,
         logout,
         updateProfile,
         switchWorkspace,

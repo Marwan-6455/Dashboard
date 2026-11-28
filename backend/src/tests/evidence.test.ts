@@ -2,39 +2,41 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import request from 'supertest';
 import path from 'node:path';
 import fs from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
-import bcrypt from 'bcryptjs';
 import { SCHEMA_SQL } from '../db/schema.js';
 import { runMigrations } from '../db/migrations.js';
 import { getDb } from '../db/connection.js';
 import { app } from '../app.js';
+import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 
 describe('Evidence Upload Validation & Security', () => {
-  let sessionToken: string;
-  let csrfToken: string;
+  const leadEmail = 'lead@cindermarch.internal';
 
   beforeEach(async () => {
+    enableDevAuth();
     const db = getDb();
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec(SCHEMA_SQL);
     runMigrations(db);
 
     const now = new Date().toISOString();
-    const hash = bcrypt.hashSync('Terminal6#Studio', 10);
 
     db.prepare(`
       INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
-      VALUES ('usr_lead', 'lead', 'Engine Lead', 'lead@cindermarch.internal', ?, '["admin"]', ?, ?)
-      ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, roles = excluded.roles
-    `).run(hash, now, now);
+      VALUES ('usr_lead', 'lead', 'Engine Lead', ?, '', '["admin"]', ?, ?)
+      ON CONFLICT(id) DO UPDATE SET email = excluded.email, roles = excluded.roles
+    `).run(leadEmail, now, now);
 
-    // Login to get session
-    const res = await request(app)
-      .post('/api/auth/login')
-      .send({ username: 'lead', password: 'Terminal6#Studio' });
+    db.prepare(`
+      INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+      VALUES ('ws_cindermarch', 'Cindermarch', 'cindermarch', 'usr_lead', 'usr_lead', ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(now, now);
 
-    sessionToken = res.body.sessionToken;
-    csrfToken = res.body.csrfToken;
+    db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at, is_suspended)
+      VALUES ('wm_lead_evidence_test', 'ws_cindermarch', 'usr_lead', 'admin', 'active', ?, 0)
+      ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = 'admin', status = 'active', is_suspended = 0
+    `).run(now);
   });
 
   it('rejects dangerous executable files (.exe, .bat, etc.)', async () => {
@@ -44,8 +46,7 @@ describe('Evidence Upload Validation & Security', () => {
     try {
       const res = await request(app)
         .post('/api/evidence/upload')
-        .set('Cookie', [`cm_session=${sessionToken}`, `cm_csrf=${csrfToken}`])
-        .set('x-csrf-token', csrfToken)
+        .set(devAuthHeaders(leadEmail))
         .field('description', 'Attempted malicious upload')
         .attach('file', tempFile);
 
@@ -63,8 +64,7 @@ describe('Evidence Upload Validation & Security', () => {
     try {
       const res = await request(app)
         .post('/api/evidence/upload')
-        .set('Cookie', [`cm_session=${sessionToken}`, `cm_csrf=${csrfToken}`])
-        .set('x-csrf-token', csrfToken)
+        .set(devAuthHeaders(leadEmail))
         .field('description', 'Valid platform screenshot')
         .field('evidenceType', 'screenshot')
         .attach('file', tempFile);

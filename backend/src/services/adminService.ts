@@ -1,8 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import bcrypt from 'bcryptjs';
 import { getDb } from '../db/connection.js';
 import { UserRole, AdminAuditEntry } from '../types/index.js';
-import { invalidateUserSessions } from '../middleware/auth.js';
 
 export interface AdminOverview {
   primaryOwner: {
@@ -187,7 +185,6 @@ export class AdminService {
     workspaceId: string;
     actorId: string;
     targetUserId: string;
-    passwordConfirmation: string;
     reason?: string;
   }): { success: boolean; superAdmin: any } {
     const db = getDb();
@@ -199,10 +196,10 @@ export class AdminService {
       throw new Error('Access denied: Only the Primary Owner has authority to appoint Super Admin accounts.');
     }
 
-    // 2. Reauthenticate Primary Owner
-    const actorUser = db.prepare('SELECT password_hash, display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    if (!actorUser || !bcrypt.compareSync(params.passwordConfirmation, actorUser.password_hash)) {
-      throw new Error('Reauthentication failed: Invalid password confirmation for Primary Owner.');
+    // 2. Load the Primary Owner's display name for the audit trail
+    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
+    if (!actorUser) {
+      throw new Error('Primary Owner account not found.');
     }
 
     // 3. Verify Target User
@@ -300,7 +297,6 @@ export class AdminService {
     workspaceId: string;
     actorId: string;
     targetUserId: string;
-    passwordConfirmation: string;
     reason?: string;
   }): { success: boolean } {
     const db = getDb();
@@ -312,10 +308,10 @@ export class AdminService {
       throw new Error('Access denied: Only the Primary Owner has authority to revoke Super Admin accounts.');
     }
 
-    // 2. Reauthenticate Primary Owner
-    const actorUser = db.prepare('SELECT password_hash, display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    if (!actorUser || !bcrypt.compareSync(params.passwordConfirmation, actorUser.password_hash)) {
-      throw new Error('Reauthentication failed: Invalid password confirmation for Primary Owner.');
+    // 2. Load the Primary Owner's display name for the audit trail
+    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
+    if (!actorUser) {
+      throw new Error('Primary Owner account not found.');
     }
 
     // 3. Prevent revoking Primary Owner
@@ -412,10 +408,8 @@ export class AdminService {
       WHERE workspace_id = ? AND user_id = ?
     `).run(now, params.reason.trim(), params.workspaceId, params.targetUserId);
 
-    // Invalidate user's active sessions immediately
-    try {
-      invalidateUserSessions(params.targetUserId);
-    } catch {}
+    // Access is enforced on every request by the workspace membership checks in
+    // authMiddleware, so suspension takes effect immediately without sessions.
 
     this.logAudit({
       workspaceId: params.workspaceId,
@@ -579,7 +573,7 @@ export class AdminService {
       teamId: params.teamId || null,
       invitationToken,
       expiresAt,
-      inviteUrl: `/signup?invite=${invitationToken}`
+      inviteUrl: `/?invite=${invitationToken}`
     };
   }
 

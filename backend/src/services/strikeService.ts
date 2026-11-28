@@ -199,8 +199,8 @@ export function suspendMember(
     WHERE workspace_id = ? AND user_id = ?
   `).run(now, reason, workspaceId, userId);
 
-  // 2. Invalidate active user sessions
-  db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
+  // 2. Access is denied on every request by the workspace membership checks in
+  // authMiddleware, so suspension takes effect immediately without sessions.
 
   // 3. Mark user's incomplete tasks for reassignment (do not delete them!)
   db.prepare(`

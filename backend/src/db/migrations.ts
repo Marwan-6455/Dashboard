@@ -1,5 +1,4 @@
 import { DatabaseSync } from 'node:sqlite';
-import bcrypt from 'bcryptjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1307,6 +1306,28 @@ export function runMigrations(db: DatabaseSync): void {
       console.log('Migration 014 (drop_ai_conversations) applied successfully.');
     } catch (err) {
       console.error('Error applying migration 014:', err);
+      throw err;
+    }
+  }
+
+  // Migration 015: Drop password-session storage (Cloudflare Access JWT auth)
+  const m15 = stmt.get('015_drop_user_sessions');
+  if (!m15) {
+    try {
+      console.log('[Migration 015] Dropping retired password session table...');
+      db.exec(`
+        DROP INDEX IF EXISTS idx_sessions_token;
+        DROP INDEX IF EXISTS idx_sessions_user;
+        DROP TABLE IF EXISTS user_sessions;
+      `);
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '015_drop_user_sessions',
+        new Date().toISOString()
+      );
+      console.log('Migration 015 (drop_user_sessions) applied successfully.');
+    } catch (err) {
+      console.error('Error applying migration 015:', err);
       throw err;
     }
   }

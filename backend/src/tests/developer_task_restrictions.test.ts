@@ -1,12 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import bcrypt from 'bcryptjs';
 import request from 'supertest';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import { runMigrations } from '../db/migrations.js';
 import { setDbForTesting } from '../db/connection.js';
-import { createSession } from '../middleware/auth.js';
+import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 import { taskRouter } from '../routes/taskRoutes.js';
 import {
   createTask,
@@ -45,7 +44,7 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
     setDbForTesting(db);
 
     const now = new Date().toISOString();
-    const hash = bcrypt.hashSync('Password123!', 10);
+    const hash = '';
 
     // 1. Seed Users with trusted canonical roles
     db.prepare(`
@@ -146,13 +145,11 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
     );
     existingTaskId = initialTask.id;
 
+    enableDevAuth();
     // 9. Create Auth Headers for HTTP requests
     const makeHeaders = (userId: string) => {
-      const sess = createSession(userId);
-      return {
-        'x-session-token': sess.sessionToken,
-        'x-csrf-token': sess.csrfToken
-      };
+      const row = db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string };
+      return devAuthHeaders(row.email);
     };
 
     apexHeaders = makeHeaders(apexOwnerId);

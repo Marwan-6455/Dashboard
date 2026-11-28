@@ -30,11 +30,19 @@ Once started, open your browser and navigate to:
 
 ---
 
-## 2. Initial Team Accounts & Credentials
+## 2. Authentication
 
-The hub is pre-seeded with three studio accounts for Terminal 6 development. These seeded accounts are **development-only**: they exist to make local setup fast and must not be used in a deployed environment. Change every seeded password before deployment, or delete the demo accounts entirely.
+The Hub uses **Cloudflare Access** (with One-time PIN) for authentication in production:
 
-*Note: On the login screen, quick-switch profile chips are provided for rapid switching between developers.*
+- Cloudflare Access authenticates users at the edge and attaches a signed `Cf-Access-Jwt-Assertion` JWT to every request.
+- The backend verifies the RS256 JWT signature, `iss`, `aud`, `exp`, and `email` claim against your team's Cloudflare Access JWKS (`https://<team-domain>/cdn-cgi/access/certs`).
+- Access is granted only if the verified email matches a registered row in the `users` table (case-insensitive) with an active workspace membership.
+- **Local development:** Set `AUTH_MODE=dev` and pass `x-dev-user-email` (or set `DEV_USER_EMAIL`) to authenticate as a seeded dev user (`lead`, `yehia`, `joe` are seeded only when `AUTH_MODE=dev`). `AUTH_MODE=dev` is rejected when `NODE_ENV=production`.
+- **Environment variables:**
+  - `AUTH_MODE` — `access` (default) or `dev`
+  - `CF_ACCESS_TEAM_DOMAIN` — your Cloudflare Access team domain (e.g. `studio.cloudflareaccess.com`)
+  - `CF_ACCESS_AUD` — Application Audience (AUD) tag from Cloudflare Access
+  - `INITIAL_OWNER_EMAIL` — email used to seed the initial workspace owner on first boot
 
 ---
 
@@ -81,7 +89,7 @@ Test suite covers:
 - Completion gate enforcement (all 6 gates and exemption rules)
 - Self-approval prevention on review submissions and completion
 - Sequential unique task ID generation (`T6-ENG-001`, `T6-ENG-002`, etc.)
-- Authentication, session cookies, and rate limiting
+- Cloudflare Access JWT verification, Origin checks, and rate limiting
 - Evidence upload validation and executable file blocking
 - Persistent deadline reminder scheduling (24h, 2h, due_now, daily overdue alerts)
 - Automatic reminder cancellation when tasks become `Verified Complete`

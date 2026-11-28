@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { app } from '../app.js';
 import { setDbForTesting } from '../db/connection.js';
 import { runMigrations } from '../db/migrations.js';
-import { createSession } from '../middleware/auth.js';
+import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 import {
   evaluateOverdueDeadlines,
   calculateActiveStrikes,
@@ -26,6 +26,7 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
   let testDb: DatabaseSync;
 
   beforeEach(() => {
+    enableDevAuth();
     testDb = new DatabaseSync(':memory:');
     runMigrations(testDb);
     setDbForTesting(testDb);
@@ -369,13 +370,13 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       // Suspend Joe
       suspendMember('ws_cindermarch', 'usr_joe', 'Policy suspension test', testDb);
 
-      // Create session for Joe
-      const { sessionToken } = createSession('usr_joe');
+      const joeRow = testDb.prepare("SELECT email FROM users WHERE id = 'usr_joe'").get() as { email: string };
+      const joeHeaders = devAuthHeaders(joeRow.email);
 
       // 1. Attempt to fetch tasks (Protected workspace route) -> HTTP 403 Forbidden with suspension details
       const taskRes = await request(app)
         .get('/api/tasks')
-        .set('Cookie', `cm_session=${sessionToken}`);
+        .set(joeHeaders);
 
       expect(taskRes.status).toBe(403);
       expect(taskRes.body.isSuspended).toBe(true);
@@ -384,7 +385,7 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       // 2. Attempt to create a task -> HTTP 403 Forbidden
       const createRes = await request(app)
         .post('/api/tasks')
-        .set('x-session-token', sessionToken)
+        .set(joeHeaders)
         .send({
           title: 'Unauthorized Task Creation',
           description: 'Should be rejected'
@@ -395,7 +396,7 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       // 3. User can still view their strike status and appeal endpoint
       const statusRes = await request(app)
         .get('/api/strikes/my-status')
-        .set('Cookie', `cm_session=${sessionToken}`);
+        .set(joeHeaders);
       expect(statusRes.status).toBe(200);
       expect(statusRes.body.isSuspended).toBe(true);
     });

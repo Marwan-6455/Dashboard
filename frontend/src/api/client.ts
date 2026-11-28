@@ -1,22 +1,13 @@
-// Helper to get CSRF token from document.cookie
-function getCsrfToken(): string | null {
-  const match = document.cookie.match(/cm_csrf=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : null;
-}
-
 export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
 
-  // Add CSRF token for mutating methods
+  // Require custom header on mutating methods for CSRF protection
   const method = (options.method || 'GET').toUpperCase();
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-    const csrf = getCsrfToken();
-    if (csrf) {
-      headers.set('x-csrf-token', csrf);
-    }
+    headers.set('x-cindermarch-request', '1');
   }
 
   // Set json content type if body is object and not FormData

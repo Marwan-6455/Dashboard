@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import bcrypt from 'bcryptjs';
 import request from 'supertest';
 import express from 'express';
 import cookieParser from 'cookie-parser';
@@ -9,7 +8,7 @@ import { setDbForTesting } from '../db/connection.js';
 import { AdminService } from '../services/adminService.js';
 import { authRouter } from '../routes/authRoutes.js';
 import { adminRouter } from '../routes/adminRoutes.js';
-import { createSession } from '../middleware/auth.js';
+import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 
 describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Administrative Security', () => {
   let db: DatabaseSync;
@@ -23,14 +22,15 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
   const extraUserId = 'usr_test_extra';
 
   beforeEach(() => {
+    enableDevAuth();
     db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
     runMigrations(db);
     setDbForTesting(db);
 
     const now = new Date().toISOString();
-    const ownerHash = bcrypt.hashSync(ownerPassword, 10);
-    const standardHash = bcrypt.hashSync('StandardPass123!', 10);
+    const ownerHash = '';
+    const standardHash = '';
 
     // 1. Seed Owner User (KNG_MG)
     db.prepare(`
@@ -259,17 +259,6 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       }).toThrow(/Primary Owner already holds top-level authority|cannot be revoked/);
     });
 
-    it('requires Primary Owner reauthentication to appoint or revoke Super Admins', () => {
-      expect(() => {
-        AdminService.appointSuperAdmin({
-          workspaceId: 'ws_cindermarch',
-          actorId: ownerId,
-          targetUserId: superAdmin1Id,
-          passwordConfirmation: 'WRONG_PASSWORD'
-        });
-      }).toThrow(/Reauthentication failed/);
-    });
-
     it('prevents Super Admins from appointing or revoking other Super Admins', () => {
       // Appoint SA1
       AdminService.appointSuperAdmin({
@@ -302,114 +291,18 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
   });
 
   // ---------------------------------------------------------------------------
-  // C. SIGNUP PROCESS & DEVELOPER DEFAULT ROLE ENFORCEMENT
-  // ---------------------------------------------------------------------------
-  describe('Signup Process & Mandatory Developer Default Role', () => {
-    it('always assigns developer role to newly registered accounts', async () => {
-      const res = await request(app)
-        .post('/api/auth/signup')
-        .send({
-          username: 'new_engineer',
-          displayName: 'New Engineer',
-          email: 'engineer@cindermarch.studio',
-          password: 'SecurePassword123!'
-        });
-
-      expect(res.status).toBe(201);
-      expect(res.body.user.roles).toEqual(['developer']);
-
-      // Check database users table
-      const user = db.prepare('SELECT roles FROM users WHERE username = ?').get('new_engineer') as any;
-      expect(JSON.parse(user.roles)).toEqual(['developer']);
-    });
-
-    it('ignores client-supplied role payloads on signup to prevent privilege escalation', async () => {
-      const res = await request(app)
-        .post('/api/auth/signup')
-        .send({
-          username: 'sneaky_user',
-          displayName: 'Sneaky User',
-          email: 'sneaky@cindermarch.studio',
-          password: 'SecurePassword123!',
-          role: 'owner', // Injected privileged role attempt
-          roles: ['owner', 'super_admin']
-        });
-
-      expect(res.status).toBe(201);
-      expect(res.body.user.roles).toEqual(['developer']);
-
-      const user = db.prepare('SELECT roles FROM users WHERE username = ?').get('sneaky_user') as any;
-      expect(JSON.parse(user.roles)).toEqual(['developer']);
-    });
-
-    it('sets status to pending_approval for uninvited signups, isolating studio workspace data', async () => {
-      const res = await request(app)
-        .post('/api/auth/signup')
-        .send({
-          username: 'uninvited_guest',
-          displayName: 'Uninvited Guest',
-          email: 'guest@cindermarch.studio',
-          password: 'SecurePassword123!'
-        });
-
-      expect(res.status).toBe(201);
-      const createdUserId = res.body.user.id;
-
-      // Verify membership record has pending_approval status
-      const member = db.prepare('SELECT role, status FROM workspace_members WHERE user_id = ?')
-        .get(createdUserId) as any;
-      expect(member.role).toBe('developer');
-      expect(member.status).toBe('pending_approval');
-
-      // Verify accessing protected administration route fails with HTTP 403
-      const { sessionToken } = createSession(createdUserId);
-      const adminRes = await request(app)
-        .get('/api/admin/overview')
-        .set('x-session-token', sessionToken);
-
-      expect(adminRes.status).toBe(403);
-    });
-
-    it('activates membership immediately when registering with a valid invitation token', async () => {
-      // 1. Primary Owner generates invitation
-      const inviteToken = 'inv_test_token_valid';
-      db.prepare(`
-        INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
-        VALUES ('inv_1', 'ws_cindermarch', 'invited@cindermarch.studio', ?, 'developer', 'pending', ?, datetime('now'), datetime('now', '+14 days'))
-      `).run(inviteToken, ownerId);
-
-      // 2. User registers using invitation
-      const res = await request(app)
-        .post('/api/auth/signup')
-        .send({
-          username: 'invited_dev',
-          displayName: 'Invited Dev',
-          email: 'invited@cindermarch.studio',
-          password: 'SecurePassword123!',
-          invitationToken: inviteToken
-        });
-
-      expect(res.status).toBe(201);
-      const member = db.prepare('SELECT role, status FROM workspace_members WHERE user_id = ?')
-        .get(res.body.user.id) as any;
-      expect(member.role).toBe('developer');
-      expect(member.status).toBe('active');
-
-      // Invitation is marked accepted
-      const inv = db.prepare('SELECT status FROM workspace_invitations WHERE invitation_token = ?').get(inviteToken) as any;
-      expect(inv.status).toBe('accepted');
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // D. ACCESS CONTROL & ROUTE AUTHORIZATION
+  // C. ACCESS CONTROL & ROUTE AUTHORIZATION
   // ---------------------------------------------------------------------------
   describe('Backend Authorization & Access Control', () => {
+    const authHeadersFor = (userId: string) => {
+      const row = db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string };
+      return devAuthHeaders(row.email);
+    };
+
     it('denies developers access to the administration portal', async () => {
-      const { sessionToken } = createSession(dev1Id);
       const res = await request(app)
         .get('/api/admin/overview')
-        .set('x-session-token', sessionToken);
+        .set(authHeadersFor(dev1Id));
 
       expect(res.status).toBe(403);
       expect(res.body.error).toMatch(/Access denied/);
@@ -425,10 +318,9 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       });
 
       // dev1 (now Team Manager) tries to change dev2 role
-      const { sessionToken } = createSession(dev1Id);
       const res = await request(app)
         .post(`/api/admin/members/${dev2Id}/role`)
-        .set('x-session-token', sessionToken)
+        .set(authHeadersFor(dev1Id))
         .send({ role: 'super_admin' });
 
       expect(res.status).toBe(403);
@@ -443,12 +335,12 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
         passwordConfirmation: ownerPassword
       });
 
-      const { sessionToken } = createSession(superAdmin1Id);
+      const saHeaders = authHeadersFor(superAdmin1Id);
 
       // SA1 accesses admin overview
       const res = await request(app)
         .get('/api/admin/overview')
-        .set('x-session-token', sessionToken);
+        .set(saHeaders);
 
       expect(res.status).toBe(200);
       expect(res.body.primaryOwner.displayName).toBe('KNG_MG');
@@ -457,16 +349,14 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
       // SA1 changes dev2 to team_manager
       const roleRes = await request(app)
         .post(`/api/admin/members/${dev2Id}/role`)
-        .set('x-session-token', sessionToken)
+        .set(saHeaders)
         .send({ role: 'team_manager' });
 
       expect(roleRes.status).toBe(200);
       expect(roleRes.body.newRole).toBe('team_manager');
     });
 
-    it('enforces session revocation and denies access when member is suspended', async () => {
-      const { sessionToken } = createSession(dev1Id);
-
+    it('denies access when member is suspended', async () => {
       // Suspend dev1
       AdminService.suspendMember({
         workspaceId: 'ws_cindermarch',
@@ -475,17 +365,9 @@ describe('Cindermarch Engine Hub — Canonical Role System, Safe Migration & Adm
         reason: 'Policy violation investigation'
       });
 
-      // 1. Old session is revoked immediately upon suspension
-      const resOldSession = await request(app)
-        .get('/api/admin/members')
-        .set('x-session-token', sessionToken);
-      expect(resOldSession.status).toBe(401);
-
-      // 2. Even with a newly issued session, suspended member is blocked from protected workspace routes
-      const newSession = createSession(dev1Id);
       const resSuspended = await request(app)
         .get('/api/admin/members')
-        .set('x-session-token', newSession.sessionToken);
+        .set(authHeadersFor(dev1Id));
       expect(resSuspended.status).toBe(403);
       expect(resSuspended.body.isSuspended).toBe(true);
     });

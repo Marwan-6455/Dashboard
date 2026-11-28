@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import bcrypt from 'bcryptjs';
 import request from 'supertest';
 import express from 'express';
 import cookieParser from 'cookie-parser';
@@ -40,8 +39,8 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     setDbForTesting(db);
 
     const now = new Date().toISOString();
-    const ownerHash = bcrypt.hashSync(ownerPassword, 10);
-    const standardHash = bcrypt.hashSync(devPassword, 10);
+    const ownerHash = '';
+    const standardHash = '';
 
     // 1. Seed Apex Authority (Primary Owner)
     db.prepare(`
@@ -126,60 +125,6 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     app.use(cookieParser());
     app.use('/api/auth', authRouter);
     app.use('/api/admin', adminRouter);
-  });
-
-  // 1. A new user signs up and receives the developer role
-  it('Journey 1: A new user signs up and receives the developer role by default', async () => {
-    const signupRes = await request(app)
-      .post('/api/auth/signup')
-      .send({
-        username: 'jordan_newbie',
-        displayName: 'Jordan Junior',
-        email: 'jordan@cindermarch.internal',
-        password: 'ValidPassword123!'
-      });
-
-    expect(signupRes.status).toBe(201);
-    expect(signupRes.body.user).toBeDefined();
-    expect(signupRes.body.user.roles).toContain('developer');
-
-    // Verify workspace membership status is pending_approval
-    const mem = db.prepare('SELECT * FROM workspace_members WHERE user_id = ?').get(signupRes.body.user.id) as any;
-    expect(mem).toBeDefined();
-    expect(mem.role).toBe('developer');
-    expect(mem.status).toBe('pending_approval');
-  });
-
-  // 2. An invited user joins the private workspace
-  it('Journey 2: An invited user joins the private workspace with valid token', async () => {
-    // 1. Apex Authority creates an invitation
-    const invRes = AdminService.createInvitation({
-      workspaceId: 'ws_cindermarch',
-      email: 'invited_dev@cindermarch.internal',
-      role: 'team_manager',
-      actorId: ownerId,
-      actorName: 'Marwan Hossam'
-    });
-
-    expect(invRes.invitationToken).toBeDefined();
-
-    // 2. User registers using that token
-    const signupRes = await request(app)
-      .post('/api/auth/signup')
-      .send({
-        username: 'invited_lead',
-        displayName: 'Invited Lead Coder',
-        email: 'invited_dev@cindermarch.internal',
-        password: 'SecurePassword123!',
-        invitationToken: invRes.invitationToken
-      });
-
-    expect(signupRes.status).toBe(201);
-
-    // Verify workspace membership is immediately active with invited role
-    const mem = db.prepare('SELECT * FROM workspace_members WHERE user_id = ?').get(signupRes.body.user.id) as any;
-    expect(mem.status).toBe('active');
-    expect(mem.role).toBe('team_manager');
   });
 
   // 3. A developer finds and updates an assigned task
@@ -317,18 +262,13 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     });
     expect(invRes.invitationToken).toBeDefined();
 
-    // 2. User registers
-    const signupRes = await request(app)
-      .post('/api/auth/signup')
-      .send({
-        username: 'artist_lead',
-        displayName: 'Elena Artist',
-        email: 'artist_lead@cindermarch.internal',
-        password: 'Password123!',
-        invitationToken: invRes.invitationToken
-      });
-
-    const newUserId = signupRes.body.user.id;
+    // 2. Seed invited user in DB
+    const newUserId = 'usr_artist_lead';
+    const nowTs = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
+      VALUES (?, 'artist_lead', 'Elena Artist', 'artist_lead@cindermarch.internal', '', '["team_manager"]', ?, ?)
+    `).run(newUserId, nowTs, nowTs);
 
     // 3. Admin assigns to 3D Artists team
     db.prepare(`
@@ -346,7 +286,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
   it('Journey 7: Apex Authority manages the two Super Admin appointments and enforces limit', () => {
     // Seed 3 candidate accounts
     const now = new Date().toISOString();
-    const candidateHash = bcrypt.hashSync('CandidatePass123!', 10);
+    const candidateHash = '';
     db.prepare(`
       INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
       VALUES 

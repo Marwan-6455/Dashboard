@@ -31,6 +31,10 @@ Set these in the Render dashboard (Render also injects `PORT`).
 |---|---|---|
 | `NODE_ENV` | `production` | Set in `render.yaml`. |
 | `PORT` | `3001` | Set in `render.yaml`; Render forwards to this port. |
+| `AUTH_MODE` | `access` | Set to `access` in production (`dev` is rejected when `NODE_ENV=production`). |
+| `CF_ACCESS_TEAM_DOMAIN` | `studio.cloudflareaccess.com` | `sync: false` in `render.yaml`; your Cloudflare Zero Trust team domain. |
+| `CF_ACCESS_AUD` | `<aud-tag>` | `sync: false` in `render.yaml`; Application Audience (AUD) tag from Cloudflare Access. |
+| `INITIAL_OWNER_EMAIL` | `owner@example.com` | `sync: false` in `render.yaml`; email seeded as the initial workspace owner. |
 | `CLIENT_ORIGIN` | `https://your-service.onrender.com` | Allowed CORS origin. Must match the public URL exactly. |
 | `DATABASE_PATH` | `/app/data/cindermarch.db` | Must live on the mounted disk, or data is lost on redeploy. |
 | `STUDIO_TIMEZONE` | `Africa/Cairo` | Timezone for deadline calculations and reminder policies. |
@@ -40,14 +44,22 @@ Generate `TEST_INGEST_API_KEY` with `openssl rand -hex 32` and store it in Rende
 
 Optional: `UPLOAD_DIR` (defaults to `./uploads`), `MAX_FILE_SIZE_BYTES`, `UNITY_DEVOPS_TOKEN`.
 
-## 4. Pre-Deploy Checklist
+## 4. Cloudflare Access Setup & Pre-Deploy Checklist
 
-- [ ] **Rotate seeded passwords.** The database is seeded with development accounts (`lead`, `yehia`, `joe`). Change every seeded password before exposing the service, or delete the demo accounts.
-- [ ] **Set all environment variables** listed in section 3, including `TEST_INGEST_API_KEY` in the Render dashboard.
+1. In **Cloudflare Zero Trust**, create your team name (this gives you `<team>.cloudflareaccess.com`).
+2. Under **Settings -> Authentication -> Login methods**, enable **One-time PIN**.
+3. Under **Access -> Applications**, add a **Self-hosted** application for your public hostname with an **Allow** policy listing the authorized team emails.
+4. Add a **Bypass** policy **only** for the `/api/integrations/unity-test-report` path (that endpoint is authenticated via `x-api-key`).
+5. Copy the **Application Audience (AUD) Tag** and your **team domain** into `CF_ACCESS_AUD` and `CF_ACCESS_TEAM_DOMAIN` in the Render dashboard.
+6. Keep the Cloudflare Access Allow email list and the Hub's `users` table in sync — users whose email is not in `users` receive HTTP 403.
+
+Pre-deploy checklist:
+
+- [ ] **Set all environment variables** listed in section 3, including `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `INITIAL_OWNER_EMAIL`, and `TEST_INGEST_API_KEY` in the Render dashboard.
 - [ ] **Confirm the persistent disk** is attached and mounted at `/app/data`, and that `DATABASE_PATH` points inside it.
 - [ ] Set `CLIENT_ORIGIN` to the final public URL.
 - [ ] Deploy and confirm `GET /health` returns a healthy response.
-- [ ] Verify the dashboard loads and a login succeeds with a rotated password.
+- [ ] Verify the dashboard loads through Cloudflare Access and authenticates your `INITIAL_OWNER_EMAIL` account.
 
 ## 5. Build and Run Locally
 
@@ -77,7 +89,7 @@ Copy the resulting file off the volume. To restore, stop the service, replace `c
 
 ## 7. Security Notes
 
-- Serve only over HTTPS. Render terminates TLS for the service domain.
-- Session cookies are HTTP-only and CSRF-protected with a double-submit token.
+- Serve only over HTTPS. Render terminates TLS for the service domain, and Cloudflare Access authenticates users at the edge.
+- Every API request (except `/health` and `/api/integrations/unity-test-report`) requires a valid `Cf-Access-Jwt-Assertion` token verified against Cloudflare's JWKS.
 - No secrets are stored in the repository; all are supplied through the hosting environment.
-- The API rejects state-changing requests without a valid CSRF token.
+- Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) require `Origin === CLIENT_ORIGIN` and the `x-cindermarch-request: 1` header.

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, User, Lock, Check, AlertCircle } from 'lucide-react';
+import { X, User, Check, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.js';
 
 interface ProfileModalProps {
@@ -20,9 +20,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
 
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [selectedPreset, setSelectedPreset] = useState(user?.avatarUrl || 'lead');
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,28 +32,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
     setError(null);
     setSuccess(null);
 
-    if (newPassword && newPassword !== confirmPassword) {
-      setError('New passwords do not match.');
-      return;
-    }
-
-    if (newPassword && !currentPassword) {
-      setError('Current password is required to set a new password.');
-      return;
-    }
-
     setIsSubmitting(true);
     try {
       await updateProfile({
         displayName: displayName.trim(),
-        avatarUrl: selectedPreset,
-        currentPassword: currentPassword || undefined,
-        newPassword: newPassword || undefined
+        avatarUrl: selectedPreset
       });
       setSuccess('Profile updated successfully.');
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
       setTimeout(() => {
         onClose();
       }, 1000);
@@ -180,59 +162,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
                   </button>
                 );
               })}
-            </div>
-          </div>
-
-          <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '16px', marginTop: '16px' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                fontSize: '13px',
-                fontWeight: 700,
-                color: 'var(--text-white)',
-                marginBottom: '12px'
-              }}
-            >
-              <Lock size={14} style={{ color: 'var(--accent-orange)' }} />
-              <span>Change Password</span>
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">Current Password</label>
-              <input
-                type="password"
-                className="form-control"
-                placeholder="Current password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-              />
-            </div>
-
-            <div className="form-row">
-              <div className="form-group">
-                <label className="form-label">New Password</label>
-                <input
-                  type="password"
-                  className="form-control"
-                  placeholder="Min 6 characters"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  minLength={6}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Confirm New Password</label>
-                <input
-                  type="password"
-                  className="form-control"
-                  placeholder="Repeat new password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                />
-              </div>
             </div>
           </div>
 

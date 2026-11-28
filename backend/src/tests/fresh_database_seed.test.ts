@@ -2,9 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from '../db/migrations.js';
 import { seedDatabase } from '../db/seed.js';
+import { enableDevAuth } from './helpers/devAuth.js';
 
 describe('Fresh database bootstrap', () => {
   it('seeds an empty database without foreign key failures', () => {
+    enableDevAuth();
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys = ON;');
 
