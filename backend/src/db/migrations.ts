@@ -1430,9 +1430,12 @@ export function runMigrations(db: DatabaseSync, targetVersion?: number): void {
   // Migration 017: Add designer and qa to workspace_members and workspace_invitations role CHECK constraints
   const m17 = stmt.get('017_add_designer_qa_roles');
   if (!m17) {
+    let inTx = false;
     try {
       console.log('[Migration 017] Adding designer and qa to role CHECK constraints...');
       db.exec('PRAGMA foreign_keys = OFF;');
+      db.exec('BEGIN IMMEDIATE;');
+      inTx = true;
 
       db.exec(`
         DROP TABLE IF EXISTS workspace_members_new;
@@ -1582,7 +1585,6 @@ export function runMigrations(db: DatabaseSync, targetVersion?: number): void {
         CREATE INDEX IF NOT EXISTS idx_wi_token ON workspace_invitations(invitation_token);
       `);
 
-      db.exec('PRAGMA foreign_keys = ON;');
       const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
       if (fkViolations && fkViolations.length > 0) {
         throw new Error('Foreign key integrity violation during migration 017');
@@ -1592,11 +1594,21 @@ export function runMigrations(db: DatabaseSync, targetVersion?: number): void {
         '017_add_designer_qa_roles',
         new Date().toISOString()
       );
+      db.exec('COMMIT;');
+      inTx = false;
       console.log('Migration 017 (add_designer_qa_roles) applied successfully.');
     } catch (err) {
-      db.exec('PRAGMA foreign_keys = ON;');
+      if (inTx) {
+        try {
+          db.exec('ROLLBACK;');
+        } catch {
+          // ignore if no transaction is active
+        }
+      }
       console.error('Error applying migration 017:', err);
       throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
     }
   }
 }

@@ -134,4 +134,115 @@ describe('Migration 017 Integrity (designer & qa roles)', () => {
 
     db.close();
   });
+
+  it('rolls back atomically if migration 017 fails after dropping tables and before committing', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    runMigrations(db, 16);
+
+    const now = new Date().toISOString();
+    const exp = new Date(Date.now() + 86400_000).toISOString();
+
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
+      VALUES
+        ('u_owner', 'owner', 'Owner', 'owner@example.test', '', '["owner"]', ?, ?),
+        ('u_dev', 'dev', 'Dev', 'dev@example.test', '', '["developer"]', ?, ?)
+    `).run(now, now, now, now);
+
+    db.prepare(`
+      INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+      VALUES ('ws_cindermarch', 'Cindermarch', 'cindermarch', 'u_owner', 'u_owner', ?, ?)
+    `).run(now, now);
+
+    db.prepare("UPDATE users SET workspace_id = 'ws_cindermarch'").run();
+
+    db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+      VALUES
+        ('wm_owner', 'ws_cindermarch', 'u_owner', 'owner', 'active', ?),
+        ('wm_dev', 'ws_cindermarch', 'u_dev', 'developer', 'active', ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+      VALUES ('inv_1', 'ws_cindermarch', 'invitee@example.test', 'tok_1', 'reviewer', 'pending', 'u_owner', ?, ?)
+    `).run(now, exp);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO projects (id, workspace_id, name, description, repository_id, created_at)
+      VALUES ('terminal-6', 'ws_cindermarch', 'Terminal 6', 'Test', 'repo_t6', ?)
+    `).run(now);
+
+    db.prepare(`
+      INSERT INTO teams (id, workspace_id, name, slug, description, manager_id, project_id, created_at, updated_at)
+      VALUES ('team_1', 'ws_cindermarch', 'Core', 'core', 'Core team', 'u_owner', 'terminal-6', ?, ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT INTO team_members (id, team_id, user_id, role, joined_at)
+      VALUES ('tm_1', 'team_1', 'u_dev', 'member', ?)
+    `).run(now);
+
+    const tablesToCheck = ['workspaces', 'users', 'workspace_members', 'workspace_invitations', 'team_members', 'teams'];
+    const countRows = () =>
+      Object.fromEntries(
+        tablesToCheck.map((t) => [t, (db.prepare(`SELECT COUNT(*) AS c FROM ${t}`).get() as { c: number }).c])
+      );
+    const getTriggersAndIndexes = () =>
+      db
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('trigger', 'index') AND sql IS NOT NULL AND name != 'trg_force_fail_m17' ORDER BY type, name")
+        .all() as Array<{ type: string; name: string; tbl_name: string; sql: string }>;
+    const getTableNames = () =>
+      (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(
+        (r) => r.name
+      );
+
+    const countsBefore = countRows();
+    const objectsBefore = getTriggersAndIndexes();
+    const tablesBefore = getTableNames();
+
+    // Force failure right before COMMIT (after DROP/RENAME of both tables & trigger/index recreation)
+    db.exec(`
+      CREATE TRIGGER trg_force_fail_m17
+      BEFORE INSERT ON _migrations
+      WHEN NEW.name = '017_add_designer_qa_roles'
+      BEGIN
+        SELECT RAISE(ABORT, 'Forced failure before commit');
+      END;
+    `);
+
+    expect(() => runMigrations(db)).toThrow(/Forced failure before commit/);
+
+    // Verify complete rollback
+    expect(countRows()).toEqual(countsBefore);
+    expect(getTriggersAndIndexes()).toEqual(objectsBefore);
+    expect(getTableNames()).toEqual(tablesBefore);
+    expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
+    expect(db.prepare("SELECT name FROM _migrations WHERE name = '017_add_designer_qa_roles'").get()).toBeUndefined();
+
+    // Old CHECK constraint still active
+    expect(() => {
+      db.prepare(`
+        INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+        VALUES ('inv_des_fail', 'ws_cindermarch', 'des@example.test', 'tok_des_fail', 'designer', 'pending', 'u_owner', ?, ?)
+      `).run(now, exp);
+    }).toThrow(/CHECK constraint failed/i);
+
+    // Remove failure trigger and re-run migrations -> 017 succeeds cleanly
+    db.exec('DROP TRIGGER trg_force_fail_m17;');
+    expect(() => runMigrations(db)).not.toThrow();
+
+    expect(countRows()).toEqual(countsBefore);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(db.prepare("SELECT name FROM _migrations WHERE name = '017_add_designer_qa_roles'").get()).toBeDefined();
+    expect(() => {
+      db.prepare(`
+        INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+        VALUES ('inv_des_ok', 'ws_cindermarch', 'des@example.test', 'tok_des_ok', 'designer', 'pending', 'u_owner', ?, ?)
+      `).run(now, exp);
+    }).not.toThrow();
+
+    db.close();
+  });
 });
