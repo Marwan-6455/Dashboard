@@ -53,6 +53,18 @@ Optional: `UPLOAD_DIR` (defaults to `./uploads`), `MAX_FILE_SIZE_BYTES`, `UNITY_
 5. Copy the **Application Audience (AUD) Tag** and your **team domain** into `CF_ACCESS_AUD` and `CF_ACCESS_TEAM_DOMAIN` in the Render dashboard.
 6. Keep the Cloudflare Access Allow email list and the Hub's `users` table in sync — users whose email is not in `users` receive HTTP 403.
 
+### Onboarding a teammate
+
+Onboarding requires **both**:
+1. Adding the teammate's email to the Cloudflare Access **Allow** policy for the Hub application.
+2. Creating an **app invitation** for that exact email in the Hub (Team -> Invitations). On their first authenticated request, the Hub provisions their `users` row and workspace membership automatically from the pending invitation.
+
+### Offboarding a teammate
+
+1. Remove the teammate's email from the Cloudflare Access **Allow** policy.
+2. Revoke their active sessions in **Cloudflare Zero Trust** (My Team -> Users -> Revoke active sessions).
+3. **Suspend** their account inside the Hub (Administration -> Members -> Suspend) so their workspace membership is marked suspended in the database.
+
 Pre-deploy checklist:
 
 - [ ] **Set all environment variables** listed in section 3, including `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `INITIAL_OWNER_EMAIL`, and `TEST_INGEST_API_KEY` in the Render dashboard.

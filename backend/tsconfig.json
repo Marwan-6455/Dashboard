@@ -13,5 +13,5 @@
     "resolveJsonModule": true
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "**/*.test.ts", "src/e2e_verification.ts", "src/browser_test.ts", "src/scripts/verify_phoenix_stability.ts"]
+  "exclude": ["node_modules", "dist", "**/*.test.ts", "src/e2e_verification.ts", "src/browser_test.ts"]
 }
