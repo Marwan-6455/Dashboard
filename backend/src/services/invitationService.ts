@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
@@ -153,6 +154,16 @@ interface InvitationRow {
   expires_at: string;
 }
 
+function randomAlnum4(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = crypto.randomBytes(4);
+  let out = '';
+  for (let i = 0; i < 4; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
 async function deriveUniqueUsername(email: string, db: Db): Promise<string> {
   const localPart = email.split('@')[0] || 'member';
   const base =
@@ -163,7 +174,7 @@ async function deriveUniqueUsername(email: string, db: Db): Promise<string> {
 
   let candidate = base;
   while (await db.get('SELECT id FROM users WHERE username = ?', [candidate])) {
-    candidate = `${base}_${uuidv4().slice(0, 6)}`;
+    candidate = `${base}-${randomAlnum4()}`;
   }
   return candidate;
 }
@@ -247,7 +258,8 @@ export function acceptInvitationForUser(
  */
 export async function provisionInvitedUserByEmail(
   normalizedEmail: string,
-  dbOrRaw: Db | DatabaseSync = getDb()
+  dbOrRaw: Db | DatabaseSync = getDb(),
+  options?: { deriveUsername?: (email: string, db: Db) => Promise<string> }
 ): Promise<User | null> {
   const email = normalizedEmail.trim().toLowerCase();
   if (!email) return null;
@@ -286,31 +298,45 @@ export async function provisionInvitedUserByEmail(
   const inv = validInv;
   const now = new Date().toISOString();
   const userId = `usr_${uuidv4().slice(0, 12)}`;
-  const username = await deriveUniqueUsername(email, db);
   const displayName = deriveDisplayName(email);
   const roles = JSON.stringify([inv.role]);
+  const deriveFn = options?.deriveUsername ?? deriveUniqueUsername;
 
-  const batchStatements: DbBatchStatement[] = [
+  const buildBatch = (uname: string): DbBatchStatement[] => [
     {
       sql: `
         INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
         SELECT ?, ?, ?, ?, '', ?, ?, ?, ?
         WHERE EXISTS (SELECT 1 FROM workspace_invitations WHERE id = ? AND status = 'pending')
       `,
-      params: [userId, username, displayName, email, roles, inv.workspace_id, now, now, inv.id]
+      params: [userId, uname, displayName, email, roles, inv.workspace_id, now, now, inv.id]
     },
     ...acceptInvitationForUser(inv, userId, now)
   ];
 
+  const username = await deriveFn(email, db);
   let results;
   try {
-    results = await db.batch(batchStatements);
+    results = await db.batch(buildBatch(username));
   } catch (err) {
     const winner = await db.get<User>('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
     if (winner) {
       return winner;
     }
-    throw err;
+    const isUsernameCollision =
+      err instanceof Error && /UNIQUE constraint failed:\s*users\.username/i.test(err.message);
+    if (!isUsernameCollision) {
+      throw err;
+    }
+    const stillPending = await db.get<{ id: string }>(
+      "SELECT id FROM workspace_invitations WHERE id = ? AND status = 'pending'",
+      [inv.id]
+    );
+    if (!stillPending) {
+      throw err;
+    }
+    const retryUsername = await deriveUniqueUsername(email, db);
+    results = await db.batch(buildBatch(retryUsername));
   }
 
   if (results[results.length - 1]?.changes !== 1) {

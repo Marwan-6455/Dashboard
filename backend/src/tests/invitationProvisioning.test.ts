@@ -315,4 +315,40 @@ describe('First-Time Invited User Provisioning', () => {
       /Invalid or expired invitation token/i
     );
   });
+
+  it('provisions two concurrent users with identical local parts using distinct usernames and roles', async () => {
+    insertInvitation({ id: 'inv_alice_x', email: 'alice@x.test', role: 'developer' });
+    insertInvitation({ id: 'inv_alice_y', email: 'alice@y.test', role: 'reviewer' });
+
+    const [ux, uy] = await Promise.all([
+      provisionInvitedUserByEmail('alice@x.test', db),
+      provisionInvitedUserByEmail('alice@y.test', db)
+    ]);
+
+    expect(ux).not.toBeNull();
+    expect(uy).not.toBeNull();
+    expect(ux!.username).not.toBe(uy!.username);
+    expect([ux!.username, uy!.username].some((u) => u === 'alice')).toBe(true);
+    expect([ux!.username, uy!.username].some((u) => /^alice-[a-z0-9]{4}$/.test(u))).toBe(true);
+    expect(JSON.parse(ux!.roles)).toEqual(['developer']);
+    expect(JSON.parse(uy!.roles)).toEqual(['reviewer']);
+  });
+
+  it('retries batch with a fresh unique username when the first derived username collides', async () => {
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
+      VALUES ('usr_blocker', 'alice', 'Existing Alice', 'existing.alice@other.test', '', '["developer"]', ?, ?)
+    `).run(now, now);
+
+    insertInvitation({ id: 'inv_alice_retry', email: 'alice@retry.test', role: 'team_manager' });
+
+    const user = await provisionInvitedUserByEmail('alice@retry.test', db, {
+      deriveUsername: async () => 'alice'
+    });
+
+    expect(user).not.toBeNull();
+    expect(user!.username).toMatch(/^alice-[a-z0-9]{4}$/);
+    expect(JSON.parse(user!.roles)).toEqual(['team_manager']);
+  });
 });
