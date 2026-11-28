@@ -512,6 +512,10 @@ teamRouter.patch('/:id', (req: AuthenticatedRequest, res: Response): void => {
 
   const { displayName, roles, avatarUrl } = req.body;
   const now = new Date().toISOString();
+  if (req.body?.email !== undefined) {
+    res.status(400).json({ error: 'Email address cannot be changed.' });
+    return;
+  }
   const newDisplayName = displayName?.trim() || user.display_name;
   let newRoles = user.roles;
   if (roles && Array.isArray(roles) && isOwnerOrAdmin) {

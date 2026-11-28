@@ -63,6 +63,11 @@ authRouter.patch('/profile', authMiddleware, (req: AuthenticatedRequest, res: Re
     return;
   }
 
+  if (req.body && req.body.email !== undefined) {
+    res.status(400).json({ error: 'Email address cannot be changed.' });
+    return;
+  }
+
   const parseResult = profileSchema.safeParse(req.body);
   if (!parseResult.success) {
     res.status(400).json({ error: parseResult.error.errors[0].message });

@@ -81,7 +81,7 @@ export async function authMiddleware(
 
     const db = getDb();
     const user = db
-      .prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)')
+      .prepare('SELECT * FROM users WHERE LOWER(email) = ?')
       .get(email) as User | undefined;
 
     if (!user) {

@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at TEXT NOT NULL
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email));
+
 -- Workspaces table
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,

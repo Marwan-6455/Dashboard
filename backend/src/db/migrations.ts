@@ -1331,6 +1331,39 @@ export function runMigrations(db: DatabaseSync): void {
       throw err;
     }
   }
+
+  // Migration 016: Enforce case-insensitive unique email index on users
+  const m16 = stmt.get('016_unique_lower_email');
+  if (!m16) {
+    try {
+      console.log('[Migration 016] Enforcing case-insensitive unique email index on users...');
+      const duplicates = db.prepare(`
+        SELECT LOWER(email) AS normalized_email, COUNT(*) AS cnt
+        FROM users
+        WHERE email IS NOT NULL AND TRIM(email) != ''
+        GROUP BY LOWER(email)
+        HAVING cnt > 1
+      `).all() as Array<{ normalized_email: string; cnt: number }>;
+
+      if (duplicates.length > 0) {
+        const list = duplicates.map((d) => `${d.normalized_email} (${d.cnt}x)`).join(', ');
+        throw new Error(
+          `Cannot create unique email index: duplicate case-insensitive emails found in users: ${list}`
+        );
+      }
+
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email));');
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '016_unique_lower_email',
+        new Date().toISOString()
+      );
+      console.log('Migration 016 (unique_lower_email) applied successfully.');
+    } catch (err) {
+      console.error('Error applying migration 016:', err);
+      throw err;
+    }
+  }
 }
 
 
