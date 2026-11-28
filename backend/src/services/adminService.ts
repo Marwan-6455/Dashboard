@@ -245,7 +245,16 @@ export class AdminService {
     }
 
     if (member.role === 'super_admin') {
-      throw new Error(`${targetUser.display_name} is already appointed as a Super Admin.`);
+      return {
+        success: true,
+        superAdmin: {
+          id: targetUser.id,
+          username: targetUser.username,
+          displayName: targetUser.display_name,
+          email: targetUser.email,
+          appointedAt: member.joined_at || new Date().toISOString()
+        }
+      };
     }
 
     const currentSuperAdminsCount =
@@ -286,7 +295,7 @@ export class AdminService {
         sql: `
           UPDATE workspace_members
           SET role = 'super_admin', status = 'active', is_suspended = 0
-          WHERE workspace_id = ? AND user_id = ?
+          WHERE workspace_id = ? AND user_id = ? AND role != 'super_admin'
             AND (SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ? AND role = 'super_admin' AND user_id != ?) < 2
         `,
         params: [params.workspaceId, params.targetUserId, params.workspaceId, primaryOwnerId]
@@ -298,22 +307,30 @@ export class AdminService {
             AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin')
         `,
         params: [JSON.stringify(roles), now, params.targetUserId, params.workspaceId, params.targetUserId]
-      },
-      {
-        sql: `
-          INSERT INTO admin_audit_log (
-            id, workspace_id, actor_id, actor_name, action, target_type, target_id, target_name, details_json, reason, ip_address, created_at
-          )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin')
-        `,
-        params: [...(auditStmt.params ?? []), params.workspaceId, params.targetUserId]
       }
     ]);
 
     if (results[0].changes !== 1) {
+      const latest = await db.get<{ role: string; joined_at: string | null }>(
+        'SELECT role, joined_at FROM workspace_members WHERE workspace_id = ? AND user_id = ?',
+        [params.workspaceId, params.targetUserId]
+      );
+      if (latest?.role === 'super_admin') {
+        return {
+          success: true,
+          superAdmin: {
+            id: targetUser.id,
+            username: targetUser.username,
+            displayName: targetUser.display_name,
+            email: targetUser.email,
+            appointedAt: latest.joined_at || now
+          }
+        };
+      }
       throw new Error('Super Admin limit reached: Exactly two Super Admin accounts can be appointed alongside the Primary Owner (3 total). Revoke an existing Super Admin before appointing a new one.');
     }
+
+    await db.run(auditStmt.sql, auditStmt.params);
 
     return {
       success: true,
@@ -382,7 +399,7 @@ export class AdminService {
       reason: params.reason || 'Super Admin privileges revoked by Primary Owner.'
     });
 
-    await db.batch([
+    const results = await db.batch([
       {
         sql: `
           UPDATE workspace_members
@@ -398,18 +415,12 @@ export class AdminService {
             AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'team_member')
         `,
         params: [JSON.stringify(roles), now, params.targetUserId, params.workspaceId, params.targetUserId]
-      },
-      {
-        sql: `
-          INSERT INTO admin_audit_log (
-            id, workspace_id, actor_id, actor_name, action, target_type, target_id, target_name, details_json, reason, ip_address, created_at
-          )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'team_member')
-        `,
-        params: [...(auditStmt.params ?? []), params.workspaceId, params.targetUserId]
       }
     ]);
+
+    if (results[0].changes === 1) {
+      await db.run(auditStmt.sql, auditStmt.params);
+    }
 
     return { success: true };
   }

@@ -393,4 +393,37 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       .all();
     expect(saRows).toHaveLength(2);
   });
+
+  it('is idempotent on double-submit for appointSuperAdmin and revokeSuperAdmin without duplicate audit rows', async () => {
+    const [a1, a2] = await Promise.all([
+      AdminService.appointSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate1' }),
+      AdminService.appointSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate1' })
+    ]);
+    expect(a1.success).toBe(true);
+    expect(a2.success).toBe(true);
+
+    const a3 = await AdminService.appointSuperAdmin({
+      workspaceId: 'ws_cindermarch',
+      actorId: 'usr_owner',
+      targetUserId: 'usr_candidate1'
+    });
+    expect(a3.success).toBe(true);
+
+    const appointAudits = db
+      .prepare("SELECT COUNT(*) as c FROM admin_audit_log WHERE action = 'super_admin_appointed' AND target_id = 'usr_candidate1'")
+      .get() as any;
+    expect(appointAudits.c).toBe(1);
+
+    const [r1, r2] = await Promise.all([
+      AdminService.revokeSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate1' }),
+      AdminService.revokeSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate1' })
+    ]);
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(true);
+
+    const revokeAudits = db
+      .prepare("SELECT COUNT(*) as c FROM admin_audit_log WHERE action = 'super_admin_revoked' AND target_id = 'usr_candidate1'")
+      .get() as any;
+    expect(revokeAudits.c).toBe(1);
+  });
 });

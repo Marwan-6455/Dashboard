@@ -255,6 +255,7 @@ export const AdministrationPage: React.FC<{ onNavigate?: (page: string, params?:
   // Handle Appoint Super Admin
   const handleAppointSuperAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAppointing) return;
     if (!appointTargetUserId) {
       toast.warning('Please select a member to appoint as Super Admin.');
       return;
@@ -290,6 +291,7 @@ export const AdministrationPage: React.FC<{ onNavigate?: (page: string, params?:
   // Handle Revoke Super Admin
   const handleRevokeSuperAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRevoking) return;
     if (!revokeTargetUser) return;
     if (!revokePassword) {
       toast.warning('Primary Owner password is required to confirm revocation.');
