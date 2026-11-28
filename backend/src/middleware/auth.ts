@@ -43,6 +43,23 @@ function mutationRequestIsTrusted(req: Request): boolean {
   return typeof requestHeader === 'string' && requestHeader === MUTATION_REQUEST_HEADER_VALUE;
 }
 
+export function isSuspensionExemptRoute(req: Request): boolean {
+  const url = ((req.baseUrl || '') + (req.path || '')).replace(/\/+$/, '');
+  const method = req.method.toUpperCase();
+
+  if (method === 'GET' && url === '/api/auth/me') {
+    return true;
+  }
+
+  return (
+    url.startsWith('/api/strikes/my-status') ||
+    url.startsWith('/api/strikes/workspace-entry') ||
+    url.includes('/dispute') ||
+    url === '/health' ||
+    url.startsWith('/health/')
+  );
+}
+
 export async function authMiddleware(
   req: AuthenticatedRequest,
   res: Response,
@@ -118,14 +135,7 @@ export async function authMiddleware(
     req.user = user;
 
     // Workspace suspension check for protected workspace resources
-    const url = (req.baseUrl || '') + (req.path || '');
-    if (
-      !url.startsWith('/api/auth') &&
-      !url.startsWith('/api/strikes/my-status') &&
-      !url.startsWith('/api/strikes/workspace-entry') &&
-      !url.includes('/dispute') &&
-      !url.startsWith('/health')
-    ) {
+    if (!isSuspensionExemptRoute(req)) {
       const workspaceId = user.workspace_id || 'ws_cindermarch';
       try {
         const member = db.prepare(`
@@ -277,14 +287,7 @@ export function checkWorkspaceSuspension(req: AuthenticatedRequest, res: Respons
     return next();
   }
 
-  const url = (req.baseUrl || '') + (req.path || '');
-  if (
-    url.startsWith('/api/auth') ||
-    url.startsWith('/api/strikes/my-status') ||
-    url.startsWith('/api/strikes/workspace-entry') ||
-    url.includes('/dispute') ||
-    url.startsWith('/health')
-  ) {
+  if (isSuspensionExemptRoute(req)) {
     return next();
   }
 

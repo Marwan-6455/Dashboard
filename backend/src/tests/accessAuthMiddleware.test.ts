@@ -162,4 +162,32 @@ describe('Cloudflare Access Auth Middleware', () => {
     expect(res.status).toBe(201);
     expect(res.body.task).toBeTruthy();
   });
+
+  it('allows suspended users on GET /api/auth/me but blocks write routes under /api/auth with 403', async () => {
+    const suspToken = await signTokenFor('suspended@cindermarch.studio');
+
+    const meRes = await request(app)
+      .get('/api/auth/me')
+      .set('Cf-Access-Jwt-Assertion', suspToken);
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.user.email).toBe('suspended@cindermarch.studio');
+
+    const patchRes = await request(app)
+      .patch('/api/auth/profile')
+      .set('Cf-Access-Jwt-Assertion', suspToken)
+      .set('Origin', CLIENT_ORIGIN)
+      .set('x-cindermarch-request', '1')
+      .send({ displayName: 'Blocked Update' });
+    expect(patchRes.status).toBe(403);
+    expect(patchRes.body.isSuspended).toBe(true);
+
+    const activeToken = await signTokenFor('active@cindermarch.studio');
+    const activePatchRes = await request(app)
+      .patch('/api/auth/profile')
+      .set('Cf-Access-Jwt-Assertion', activeToken)
+      .set('Origin', CLIENT_ORIGIN)
+      .set('x-cindermarch-request', '1')
+      .send({ displayName: 'Active Lead Updated' });
+    expect(activePatchRes.status).toBe(200);
+  });
 });
