@@ -1,87 +1,101 @@
 import { getDb } from './connection.js';
 import { runMigrations } from './migrations.js';
 
+const PLAUSIBLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function seedDatabase(db = getDb()): void {
   // 1. Always run all migrations first
   runMigrations(db);
 
   const now = new Date().toISOString();
 
-  // 2. Resolve the workspace owner. Existing databases keep KNG_MG; a fresh
-  // database uses INITIAL_OWNER_EMAIL, which is mandatory in production.
+  // 2. Resolve or create the workspace owner. Existing databases keep their
+  // existing owner and ignore INITIAL_OWNER_EMAIL changes. A fresh database in
+  // access/production mode requires a valid INITIAL_OWNER_EMAIL and seeds ONLY
+  // that single owner account.
   const isProduction = process.env.NODE_ENV === 'production';
   const authMode = (process.env.AUTH_MODE || 'access').trim().toLowerCase();
+  const isDevSeed = authMode === 'dev' && !isProduction;
   const initialOwnerEmail = (process.env.INITIAL_OWNER_EMAIL || '').trim().toLowerCase();
   const noPassword = '';
 
   const existingWs = db.prepare("SELECT * FROM workspaces WHERE id = 'ws_cindermarch'").get() as any;
 
-  let owner = db.prepare("SELECT * FROM users WHERE username = 'KNG_MG'").get() as any;
-  if (!owner && initialOwnerEmail) {
-    owner = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(initialOwnerEmail) as any;
-  }
-
-  if (!owner) {
-    if (isProduction && !initialOwnerEmail) {
-      throw new Error(
-        'INITIAL_OWNER_EMAIL is required to create the Cindermarch Studio owner on a fresh production database.'
-      );
-    }
-
-    const ownerEmail = initialOwnerEmail || 'owner@cindermarch.internal';
-    owner = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(ownerEmail) as any;
-
-    if (!owner) {
-      db.prepare(`
-        INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        'usr_owner',
-        'owner',
-        'Studio Owner',
-        ownerEmail,
-        noPassword,
-        '["owner","admin"]',
-        now,
-        now
-      );
-      owner = db.prepare('SELECT * FROM users WHERE id = ?').get('usr_owner') as any;
-    }
-  }
-
-  const ownerId = owner.id;
-
-  // workspaces.owner_id has a foreign key to users(id), so the owner row must
-  // exist before the workspace is inserted on a fresh database.
   if (!existingWs) {
-    db.prepare(`
-      INSERT INTO workspaces (id, name, slug, owner_id, created_at, updated_at)
-      VALUES ('ws_cindermarch', 'Cindermarch Studio', 'cindermarch', ?, ?, ?)
-    `).run(ownerId, now, now);
-  } else if (owner.username === 'KNG_MG' && existingWs.owner_id !== ownerId) {
-    db.prepare("UPDATE workspaces SET owner_id = ? WHERE id = 'ws_cindermarch'").run(ownerId);
+    if (!isDevSeed && (!initialOwnerEmail || !PLAUSIBLE_EMAIL_RE.test(initialOwnerEmail))) {
+      throw new Error(
+        'INITIAL_OWNER_EMAIL must be set to a valid email address to initialize a fresh database.'
+      );
+    }
+
+    const ownerEmail = initialOwnerEmail || 'owner@example.test';
+    if (!PLAUSIBLE_EMAIL_RE.test(ownerEmail)) {
+      throw new Error(
+        'INITIAL_OWNER_EMAIL must be a valid email address.'
+      );
+    }
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      let owner = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(ownerEmail) as any;
+      if (!owner) {
+        db.prepare(`
+          INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          'usr_owner',
+          'owner',
+          'Studio Owner',
+          ownerEmail,
+          noPassword,
+          '["owner"]',
+          now,
+          now
+        );
+        owner = db.prepare('SELECT * FROM users WHERE id = ?').get('usr_owner') as any;
+      }
+
+      const ownerId = owner.id;
+
+      db.prepare(`
+        INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+        VALUES ('ws_cindermarch', 'Cindermarch Studio', 'cindermarch', ?, ?, ?, ?)
+      `).run(ownerId, ownerId, now, now);
+
+      db.prepare("UPDATE users SET workspace_id = 'ws_cindermarch', updated_at = ? WHERE id = ?").run(now, ownerId);
+
+      db.prepare(`
+        INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+        VALUES ('wm_owner_cindermarch', 'ws_cindermarch', ?, 'owner', 'active', ?)
+        ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = 'owner', status = 'active'
+      `).run(ownerId, now);
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
   }
 
-  // Link the owner back to the workspace once it exists (users.workspace_id is
-  // a plain column, so this closes the users <-> workspaces reference cycle).
-  db.prepare("UPDATE users SET workspace_id = 'ws_cindermarch', updated_at = ? WHERE id = ? AND workspace_id IS NULL").run(now, ownerId);
+  // Production / access mode seeds ONLY the owner and workspace — no demo users,
+  // service accounts, projects, teams, tasks, or standups.
+  if (!isDevSeed) {
+    return;
+  }
 
-  // Ensure the resolved owner is an owner in workspace_members.
-  db.prepare(`
-    INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
-    VALUES ('wm_owner_cindermarch', 'ws_cindermarch', ?, 'owner', 'active', ?)
-    ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = 'owner', status = 'active'
-  `).run(ownerId, now);
-  db.prepare("UPDATE users SET workspace_id = 'ws_cindermarch' WHERE id = ?").run(ownerId);
-
-  // 3. Ensure Cindermarch AI Assistant service identity exists (NOT a human developer, NO ordinary login)
+  // 3. In dev auth mode, keep demo service identity & studio accounts selectable
+  // through x-dev-user-email using clearly fake @example.test addresses.
   db.prepare(`
     INSERT INTO users (id, username, display_name, email, password_hash, roles, avatar_url, workspace_id, created_at, updated_at)
     VALUES (
       'usr_cindermarch_assistant',
       'cindermarch_assistant',
       'Cindermarch AI Assistant',
-      'assistant@cindermarch.studio',
+      'assistant@example.test',
       ?,
       '["developer"]',
       'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=128&q=80',
@@ -89,18 +103,16 @@ export function seedDatabase(db = getDb()): void {
       ?,
       ?
     )
-    ON CONFLICT(id) DO UPDATE SET display_name = 'Cindermarch AI Assistant'
+    ON CONFLICT(id) DO UPDATE SET display_name = 'Cindermarch AI Assistant', email = excluded.email
   `).run(noPassword, now, now);
 
-  // 3b. In dev auth mode, keep the three studio accounts selectable through
-  // the x-dev-user-email header. Production seeds only the owner.
-  if (authMode === 'dev') {
+  {
     const restoredUsers = [
       {
         id: 'usr_lead',
         username: 'lead',
         displayName: 'Marwan Hossam',
-        email: 'lead@cindermarch.internal',
+        email: 'lead@example.test',
         roles: '["developer", "reviewer", "admin"]',
         avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=128&q=80'
       },
@@ -108,7 +120,7 @@ export function seedDatabase(db = getDb()): void {
         id: 'usr_yehia',
         username: 'yehia',
         displayName: 'Yehia',
-        email: 'yehia@cindermarch.internal',
+        email: 'yehia@example.test',
         roles: '["developer", "reviewer"]',
         avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=128&q=80'
       },
@@ -116,7 +128,7 @@ export function seedDatabase(db = getDb()): void {
         id: 'usr_joe',
         username: 'joe',
         displayName: 'Joe',
-        email: 'joe@cindermarch.internal',
+        email: 'joe@example.test',
         roles: '["developer"]',
         avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=128&q=80'
       }
