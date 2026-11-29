@@ -278,7 +278,7 @@ describe('First-Time Invited User Provisioning', () => {
   it('rolls back user, membership, and invitation status if the last batch statement fails', async () => {
     insertInvitation({ id: 'inv_last_fail', email: 'lastfail@cindermarch.studio', role: 'developer' });
 
-    vi.spyOn(activityService, 'buildGuardedActivityStatement').mockReturnValueOnce({
+    vi.spyOn(activityService, 'buildGuardedActivityStatement').mockReturnValue({
       sql: 'INSERT INTO nonexistent_table (id) VALUES (?)',
       params: ['x']
     });
@@ -350,6 +350,45 @@ describe('First-Time Invited User Provisioning', () => {
     expect(user).not.toBeNull();
     expect(user!.username).toMatch(/^alice-[a-z0-9]{4}$/);
     expect(JSON.parse(user!.roles)).toEqual(['team_manager']);
+  });
+
+  it('retries the batch at most once after any batch failure', async () => {
+    insertInvitation({ id: 'inv_retry_once', email: 'retryonce@cindermarch.studio', role: 'developer' });
+
+    const wrapped = asDb(db);
+    const origBatch = wrapped.batch.bind(wrapped);
+    let batchCalls = 0;
+    vi.spyOn(wrapped, 'batch').mockImplementation(async (stmts) => {
+      batchCalls += 1;
+      if (batchCalls === 1) {
+        throw new Error('synthetic batch failure');
+      }
+      return origBatch(stmts);
+    });
+
+    const user = await provisionInvitedUserByEmail('retryonce@cindermarch.studio', wrapped);
+
+    expect(user).not.toBeNull();
+    expect(JSON.parse(user!.roles)).toEqual(['developer']);
+    expect(batchCalls).toBe(2);
+  });
+
+  it('rethrows the original error without retrying when the invitation is no longer pending', async () => {
+    insertInvitation({ id: 'inv_no_retry', email: 'noretry@cindermarch.studio', role: 'developer' });
+
+    const wrapped = asDb(db);
+    let batchCalls = 0;
+    vi.spyOn(wrapped, 'batch').mockImplementation(async () => {
+      batchCalls += 1;
+      db.prepare("UPDATE workspace_invitations SET status = 'revoked' WHERE id = 'inv_no_retry'").run();
+      throw new Error('original batch failure');
+    });
+
+    await expect(provisionInvitedUserByEmail('noretry@cindermarch.studio', wrapped)).rejects.toThrow(
+      'original batch failure'
+    );
+
+    expect(batchCalls).toBe(1);
   });
 
   it('picks the invitation with the greatest id when created_at ties (independent of insertion order)', async () => {

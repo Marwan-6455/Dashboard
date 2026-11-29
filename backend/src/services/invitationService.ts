@@ -327,15 +327,14 @@ export async function provisionInvitedUserByEmail(
   try {
     results = await db.batch(buildBatch(username));
   } catch (err) {
+    // A user with this email already exists when another request won the race.
     const winner = await db.get<User>('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
     if (winner) {
       return winner;
     }
-    const isUsernameCollision =
-      err instanceof Error && /UNIQUE constraint failed:\s*users\.username/i.test(err.message);
-    if (!isUsernameCollision) {
-      throw err;
-    }
+
+    // Retry once with a freshly derived username, but only while the invitation
+    // is still pending. The retry's error is the one surfaced to the caller.
     const stillPending = await db.get<{ id: string }>(
       "SELECT id FROM workspace_invitations WHERE id = ? AND status = 'pending'",
       [inv.id]
