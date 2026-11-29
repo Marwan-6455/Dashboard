@@ -31,6 +31,15 @@ export function isInvitableRole(role: string): role is InvitableRole {
   return (INVITABLE_ROLES as readonly string[]).includes(role);
 }
 
+/**
+ * A malformed or unparseable expires_at counts as expired so callers can never
+ * treat a broken timestamp as a valid invitation.
+ */
+export function isInvitationExpired(expiresAt: string, nowMs: number): boolean {
+  const expiresMs = Date.parse(expiresAt);
+  return !Number.isFinite(expiresMs) || expiresMs <= nowMs;
+}
+
 export function validateInvitationGrant(opts: {
   requestedRole: string;
   actorId: string;
@@ -283,8 +292,7 @@ export async function provisionInvitedUserByEmail(
   const nowMs = Date.now();
   let validInv: InvitationRow | null = null;
   for (const cand of candidates) {
-    const expiresMs = Date.parse(cand.expires_at);
-    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+    if (isInvitationExpired(cand.expires_at, nowMs)) {
       await db.run("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?", [cand.id]);
     } else if (!validInv) {
       validInv = cand;
@@ -366,19 +374,27 @@ export async function acceptInvitationByToken(
     throw err;
   }
 
+  // Owner and super_admin rows can never be accepted through a token, even if
+  // one was inserted outside the invitation grant flow.
+  if (!isInvitableRole(inv.role)) {
+    const err: any = new Error('Invalid or expired invitation token.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (isInvitationExpired(inv.expires_at, Date.now())) {
+    await db.run("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?", [inv.id]);
+    const err: any = new Error('This invitation token has expired.');
+    err.statusCode = 400;
+    throw err;
+  }
+
   // The token is only valid for the account it was issued to. Read the caller's
   // email before any write so a mismatch leaves the invitation untouched.
   const caller = await db.get<{ email: string }>('SELECT email FROM users WHERE id = ?', [userId]);
   const callerEmail = (caller?.email || '').trim().toLowerCase();
   if (!callerEmail || callerEmail !== inv.email.trim().toLowerCase()) {
     const err: any = new Error('Invalid or expired invitation token.');
-    err.statusCode = 400;
-    throw err;
-  }
-
-  if (new Date(inv.expires_at).getTime() < Date.now()) {
-    await db.run("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?", [inv.id]);
-    const err: any = new Error('This invitation token has expired.');
     err.statusCode = 400;
     throw err;
   }

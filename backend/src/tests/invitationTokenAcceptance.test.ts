@@ -96,4 +96,68 @@ describe('Invitation token acceptance', () => {
 
     expect(result).toEqual({ workspaceId: 'ws_main' });
   });
+
+  it('rejects a pending owner invitation without creating a membership', async () => {
+    const token = insertInvitation({ id: 'inv_owner', email: 'alice@cindermarch.studio', role: 'owner' });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'Invalid or expired invitation token.'
+    );
+
+    const membership = db
+      .prepare('SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toBeUndefined();
+  });
+
+  it('rejects a pending super_admin invitation without creating a membership', async () => {
+    const token = insertInvitation({
+      id: 'inv_super',
+      email: 'alice@cindermarch.studio',
+      role: 'super_admin'
+    });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'Invalid or expired invitation token.'
+    );
+
+    const membership = db
+      .prepare('SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toBeUndefined();
+  });
+
+  it('rejects a malformed expires_at and marks the invitation expired', async () => {
+    const token = insertInvitation({
+      id: 'inv_malformed',
+      email: 'alice@cindermarch.studio',
+      expiresAt: 'not-a-date'
+    });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'This invitation token has expired.'
+    );
+
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_malformed') as {
+      status: string;
+    };
+    expect(inv.status).toBe('expired');
+  });
+
+  it('rejects an expired token and marks the invitation expired', async () => {
+    const token = insertInvitation({
+      id: 'inv_expired',
+      email: 'alice@cindermarch.studio',
+      expiresAt: '2020-01-01T00:00:00.000Z'
+    });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'This invitation token has expired.'
+    );
+
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_expired') as {
+      status: string;
+    };
+    expect(inv.status).toBe('expired');
+  });
 });
