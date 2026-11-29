@@ -80,9 +80,6 @@ app.use('/api/marketing', marketingRouter);
 app.use('/api/search', searchRouter);
 app.use('/api/admin', adminRouter);
 
-// Centralized error handler
-app.use(errorHandler);
-
 // Production Static Frontend Serving
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');
 if (fs.existsSync(frontendDist)) {
@@ -94,4 +91,7 @@ if (fs.existsSync(frontendDist)) {
     res.sendFile(path.join(frontendDist, 'index.html'));
   });
 }
+
+// Centralized JSON error handler (must be the last middleware)
+app.use(errorHandler);
 
