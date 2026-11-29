@@ -59,6 +59,13 @@ describe('Invitation token acceptance', () => {
     return token;
   }
 
+  function insertMembership(userId: string, role: string, status = 'active', isSuspended = 0): void {
+    db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, status, is_suspended, joined_at)
+      VALUES (?, 'ws_main', ?, ?, ?, ?, ?)
+    `).run(`wm_${userId}`, userId, role, status, isSuspended, NOW);
+  }
+
   it('rejects a different registered user holding a valid token, leaving the invitation pending with no membership', async () => {
     const token = insertInvitation({ id: 'inv_alice', email: 'alice@cindermarch.studio' });
 
@@ -159,5 +166,86 @@ describe('Invitation token acceptance', () => {
       status: string;
     };
     expect(inv.status).toBe('expired');
+  });
+
+  it('rejects an existing admin accepting a token for their own workspace and keeps the role and invitation', async () => {
+    insertMembership('usr_alice', 'admin');
+    const token = insertInvitation({ id: 'inv_admin_member', email: 'alice@cindermarch.studio' });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'You are already a member of this workspace.'
+    );
+
+    const membership = db
+      .prepare('SELECT role, status FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toEqual({ role: 'admin', status: 'active' });
+
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_admin_member') as {
+      status: string;
+    };
+    expect(inv.status).toBe('pending');
+  });
+
+  it('rejects an existing owner accepting a token for their own workspace and keeps the role and invitation', async () => {
+    insertMembership('usr_alice', 'owner');
+    const token = insertInvitation({ id: 'inv_owner_member', email: 'alice@cindermarch.studio' });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'You are already a member of this workspace.'
+    );
+
+    const membership = db
+      .prepare('SELECT role, status FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toEqual({ role: 'owner', status: 'active' });
+
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_owner_member') as {
+      status: string;
+    };
+    expect(inv.status).toBe('pending');
+  });
+
+  it('does not re-activate an existing suspended member with a token', async () => {
+    insertMembership('usr_alice', 'developer', 'suspended', 1);
+    const token = insertInvitation({ id: 'inv_suspended_member', email: 'alice@cindermarch.studio' });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'You are already a member of this workspace.'
+    );
+
+    const membership = db
+      .prepare('SELECT role, status, is_suspended FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toEqual({ role: 'developer', status: 'suspended', is_suspended: 1 });
+  });
+
+  it('does not re-activate an existing rejected member with a token', async () => {
+    insertMembership('usr_alice', 'developer', 'rejected');
+    const token = insertInvitation({ id: 'inv_rejected_member', email: 'alice@cindermarch.studio' });
+
+    await expect(acceptInvitationByToken(token, 'usr_alice', db)).rejects.toThrow(
+      'You are already a member of this workspace.'
+    );
+
+    const membership = db
+      .prepare('SELECT role, status FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toEqual({ role: 'developer', status: 'rejected' });
+  });
+
+  it('gives a new member the invited role', async () => {
+    const token = insertInvitation({
+      id: 'inv_new_member',
+      email: 'alice@cindermarch.studio',
+      role: 'designer'
+    });
+
+    await acceptInvitationByToken(token, 'usr_alice', db);
+
+    const membership = db
+      .prepare('SELECT role, status FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toEqual({ role: 'designer', status: 'active' });
   });
 });

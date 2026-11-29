@@ -213,7 +213,7 @@ export function acceptInvitationForUser(
         INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
         SELECT ?, ?, ?, ?, 'active', ?
         WHERE ${pendingGuard}
-        ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role, status = 'active'
+        ON CONFLICT(workspace_id, user_id) DO NOTHING
       `,
       params: [`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, now, inv.id]
     }
@@ -396,6 +396,18 @@ export async function acceptInvitationByToken(
   if (!callerEmail || callerEmail !== inv.email.trim().toLowerCase()) {
     const err: any = new Error('Invalid or expired invitation token.');
     err.statusCode = 400;
+    throw err;
+  }
+
+  // Accepting a token must never modify an existing membership (any status),
+  // so refuse before the batch instead of silently leaving it untouched.
+  const existingMembership = await db.get<{ id: string }>(
+    'SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?',
+    [inv.workspace_id, userId]
+  );
+  if (existingMembership) {
+    const err: any = new Error('You are already a member of this workspace.');
+    err.statusCode = 409;
     throw err;
   }
 
