@@ -1,0 +1,99 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { runMigrations } from '../db/migrations.js';
+import { acceptInvitationByToken } from '../services/invitationService.js';
+
+const NOW = '2026-01-01T00:00:00.000Z';
+
+describe('Invitation token acceptance', () => {
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON;');
+    runMigrations(db);
+
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
+      VALUES
+        ('usr_owner', 'owner', 'Studio Owner', 'owner@cindermarch.studio', '', '["owner","admin"]', ?, ?),
+        ('usr_alice', 'alice', 'Alice', 'alice@cindermarch.studio', '', '["developer"]', ?, ?),
+        ('usr_bob', 'bob', 'Bob', 'bob@cindermarch.studio', '', '["developer"]', ?, ?)
+    `).run(NOW, NOW, NOW, NOW, NOW, NOW);
+
+    db.prepare(`
+      INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+      VALUES ('ws_main', 'Main Studio', 'main', 'usr_owner', 'usr_owner', ?, ?)
+    `).run(NOW, NOW);
+
+    db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at)
+      VALUES ('wm_owner', 'ws_main', 'usr_owner', 'owner', 'active', ?)
+    `).run(NOW);
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function insertInvitation(opts: {
+    id: string;
+    email: string;
+    role?: string;
+    status?: string;
+    expiresAt?: string;
+  }): string {
+    const token = `tok_${opts.id}`;
+    db.prepare(`
+      INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
+      VALUES (?, 'ws_main', ?, ?, ?, ?, 'usr_owner', ?, ?)
+    `).run(
+      opts.id,
+      opts.email,
+      token,
+      opts.role ?? 'reviewer',
+      opts.status ?? 'pending',
+      NOW,
+      opts.expiresAt ?? '2099-02-01T00:00:00.000Z'
+    );
+    return token;
+  }
+
+  it('rejects a different registered user holding a valid token, leaving the invitation pending with no membership', async () => {
+    const token = insertInvitation({ id: 'inv_alice', email: 'alice@cindermarch.studio' });
+
+    await expect(acceptInvitationByToken(token, 'usr_bob', db)).rejects.toThrow(
+      'Invalid or expired invitation token.'
+    );
+
+    const inv = db.prepare('SELECT status FROM workspace_invitations WHERE id = ?').get('inv_alice') as {
+      status: string;
+    };
+    expect(inv.status).toBe('pending');
+
+    const membership = db
+      .prepare('SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_bob');
+    expect(membership).toBeUndefined();
+  });
+
+  it('accepts the invitation for the matching registered user', async () => {
+    const token = insertInvitation({ id: 'inv_alice_ok', email: 'alice@cindermarch.studio' });
+
+    const result = await acceptInvitationByToken(token, 'usr_alice', db);
+
+    expect(result).toEqual({ workspaceId: 'ws_main' });
+    const membership = db
+      .prepare('SELECT role, status FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get('ws_main', 'usr_alice');
+    expect(membership).toEqual({ role: 'reviewer', status: 'active' });
+  });
+
+  it('matches the invitation email case-insensitively', async () => {
+    const token = insertInvitation({ id: 'inv_case', email: 'Alice@Cindermarch.Studio' });
+
+    const result = await acceptInvitationByToken(token, 'usr_alice', db);
+
+    expect(result).toEqual({ workspaceId: 'ws_main' });
+  });
+});

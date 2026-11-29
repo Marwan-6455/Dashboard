@@ -366,6 +366,16 @@ export async function acceptInvitationByToken(
     throw err;
   }
 
+  // The token is only valid for the account it was issued to. Read the caller's
+  // email before any write so a mismatch leaves the invitation untouched.
+  const caller = await db.get<{ email: string }>('SELECT email FROM users WHERE id = ?', [userId]);
+  const callerEmail = (caller?.email || '').trim().toLowerCase();
+  if (!callerEmail || callerEmail !== inv.email.trim().toLowerCase()) {
+    const err: any = new Error('Invalid or expired invitation token.');
+    err.statusCode = 400;
+    throw err;
+  }
+
   if (new Date(inv.expires_at).getTime() < Date.now()) {
     await db.run("UPDATE workspace_invitations SET status = 'expired' WHERE id = ?", [inv.id]);
     const err: any = new Error('This invitation token has expired.');
