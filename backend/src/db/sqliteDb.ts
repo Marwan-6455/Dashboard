@@ -86,3 +86,18 @@ export function asDb(input: Db | DatabaseSync): Db {
   wrapperCache.set(input, wrapped);
   return wrapped;
 }
+
+/**
+ * TEMPORARY: remove when all services are converted (Step 3c).
+ * Returns the raw node:sqlite connection for services that still use
+ * .prepare(...) directly.
+ */
+export function unwrapRaw(input: Db | DatabaseSync): DatabaseSync {
+  if (input instanceof SqliteDb) {
+    return input.raw;
+  }
+  if (isDb(input)) {
+    throw new Error('unwrapRaw requires a SqliteDb instance or a raw DatabaseSync connection.');
+  }
+  return input;
+}

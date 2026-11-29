@@ -1,28 +1,216 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { getUVCSProvider } from './uvcsService.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
 export async function getDashboardOverview(
   workspaceId: string = 'ws_cindermarch',
-  db = getDb(),
+  dbOrRaw: Db | DatabaseSync = getDb(),
   now: Date = new Date()
 ): Promise<any> {
+  const db = asDb(dbOrRaw);
   const { nowIso, startOfTomorrowIso, endOfWeekIso } = getDeadlineWindows(now);
-  // 1. Task counts by status
-  const statusCountsStmt = db.prepare(`
-    SELECT status, COUNT(*) as count 
-    FROM tasks 
-    WHERE workspace_id = ? OR workspace_id IS NULL
-    GROUP BY status
-  `);
-  const statusRows = statusCountsStmt.all(workspaceId) as { status: string; count: number }[];
+
+  // All of these reads are independent, so run them concurrently.
+  const [
+    statusRows,
+    totalTasksRow,
+    dueTodayRow,
+    overdueRow,
+    dueThisWeekRow,
+    testRows,
+    teamWorkloads,
+    workload,
+    upcomingDeadlines,
+    activeStrikesRow,
+    suspendedRow,
+    disputedRow,
+    recentReviews,
+    recentReports,
+    recentActivity
+  ] = await Promise.all([
+    // 1. Task counts by status
+    db.all<{ status: string; count: number }>(
+      `
+      SELECT status, COUNT(*) as count 
+      FROM tasks 
+      WHERE workspace_id = ? OR workspace_id IS NULL
+      GROUP BY status
+    `,
+      [workspaceId]
+    ),
+    db.get<{ count: number }>('SELECT COUNT(*) as count FROM tasks WHERE workspace_id = ? OR workspace_id IS NULL', [
+      workspaceId
+    ]),
+    db.get<{ count: number }>(
+      `
+      SELECT COUNT(*) as count FROM tasks 
+      WHERE (workspace_id = ? OR workspace_id IS NULL)
+        AND deadline IS NOT NULL 
+        AND deadline >= ? AND deadline < ?
+        AND status != 'Verified Complete'
+    `,
+      [workspaceId, nowIso, startOfTomorrowIso]
+    ),
+    db.get<{ count: number }>(
+      `
+      SELECT COUNT(*) as count FROM tasks 
+      WHERE (workspace_id = ? OR workspace_id IS NULL)
+        AND deadline IS NOT NULL 
+        AND deadline < ?
+        AND status != 'Verified Complete'
+    `,
+      [workspaceId, nowIso]
+    ),
+    // The studio week runs Saturday 00:00 to the following Saturday 00:00 in the
+    // studio time zone, so Friday 23:59:59 is the last included moment. Already
+    // overdue tasks are excluded here so they are not double counted.
+    db.get<{ count: number }>(
+      `
+      SELECT COUNT(*) as count FROM tasks 
+      WHERE (workspace_id = ? OR workspace_id IS NULL)
+        AND deadline IS NOT NULL 
+        AND deadline >= ? AND deadline < ?
+        AND status != 'Verified Complete'
+    `,
+      [workspaceId, nowIso, endOfWeekIso]
+    ),
+    // 2. Test Reports summary
+    db.all<{ result: string; count: number }>(
+      `
+      SELECT result, COUNT(*) as count 
+      FROM test_reports 
+      GROUP BY result
+    `
+    ),
+    // 3. Team Workloads summary across the 6 teams
+    db.all(
+      `
+      SELECT 
+        tm.id,
+        tm.name,
+        tm.slug,
+        COUNT(DISTINCT mem.user_id) as member_count,
+        COUNT(DISTINCT CASE WHEN t.status != 'Verified Complete' THEN t.id END) as active_tasks_count,
+        COUNT(DISTINCT CASE WHEN t.deadline IS NOT NULL AND t.deadline < ? AND t.status != 'Verified Complete' THEN t.id END) as overdue_count
+      FROM teams tm
+      LEFT JOIN team_members mem ON mem.team_id = tm.id
+      LEFT JOIN tasks t ON t.team_id = tm.id AND (t.workspace_id = ? OR t.workspace_id IS NULL)
+      WHERE tm.workspace_id = ?
+      GROUP BY tm.id
+      ORDER BY tm.name ASC
+    `,
+      [nowIso, workspaceId, workspaceId]
+    ),
+    // 4. Developer Workload
+    db.all(
+      `
+      SELECT 
+        u.id, 
+        u.display_name, 
+        u.username,
+        u.roles,
+        u.avatar_url,
+        COUNT(t.id) as assigned_tasks,
+        SUM(CASE WHEN t.status = 'In Progress' THEN 1 ELSE 0 END) as in_progress_tasks,
+        SUM(CASE WHEN t.status = 'Ready for Review' THEN 1 ELSE 0 END) as review_tasks,
+        SUM(CASE WHEN t.status = 'Blocked' THEN 1 ELSE 0 END) as blocked_tasks,
+        SUM(CASE WHEN t.status = 'Verified Complete' THEN 1 ELSE 0 END) as completed_tasks,
+        (SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id = u.id AND r.decision = 'Pending') as pending_reviews_as_reviewer
+      FROM users u
+      JOIN workspace_members wm ON wm.user_id = u.id AND wm.workspace_id = ?
+      LEFT JOIN tasks t ON t.owner_id = u.id AND (t.workspace_id = ? OR t.workspace_id IS NULL)
+      WHERE u.id != 'usr_cindermarch_assistant'
+      GROUP BY u.id
+      ORDER BY assigned_tasks DESC
+    `,
+      [workspaceId, workspaceId]
+    ),
+    // 4. Upcoming Deadlines with Strike Policy metadata
+    db.all(
+      `
+      SELECT 
+        t.id, t.title, t.priority, t.status, t.deadline,
+        t.extended_deadline, t.is_deadline_exempt, t.deadline_exemption_reason,
+        t.reassignment_required, t.reassignment_reason,
+        u.display_name as owner_name
+      FROM tasks t
+      LEFT JOIN users u ON t.owner_id = u.id
+      WHERE (t.deadline IS NOT NULL OR t.extended_deadline IS NOT NULL) 
+        AND t.status != 'Verified Complete'
+        AND (t.workspace_id = ? OR t.workspace_id IS NULL)
+      ORDER BY COALESCE(t.extended_deadline, t.deadline) ASC
+      LIMIT 6
+    `,
+      [workspaceId]
+    ),
+    // Disciplinary & Strike Accountability Metrics
+    db.get<{ count: number }>(
+      `SELECT COUNT(*) as count FROM strikes WHERE (workspace_id = ? OR workspace_id IS NULL) AND status = 'active'`,
+      [workspaceId]
+    ),
+    db.get<{ count: number }>(
+      `SELECT COUNT(*) as count FROM workspace_members WHERE workspace_id = ? AND is_suspended = 1`,
+      [workspaceId]
+    ),
+    db.get<{ count: number }>(
+      `SELECT COUNT(*) as count FROM strikes WHERE (workspace_id = ? OR workspace_id IS NULL) AND status = 'disputed'`,
+      [workspaceId]
+    ),
+    // 5. Recent Review Decisions
+    db.all(
+      `
+      SELECT 
+        r.id, r.task_id, r.decision, r.findings, r.created_at, r.decision_at,
+        t.title as task_title,
+        u_dev.display_name as developer_name,
+        u_rev.display_name as reviewer_name
+      FROM reviews r
+      JOIN tasks t ON r.task_id = t.id
+      JOIN users u_dev ON r.developer_id = u_dev.id
+      JOIN users u_rev ON r.reviewer_id = u_rev.id
+      ORDER BY r.created_at DESC
+      LIMIT 6
+    `
+    ),
+    // 6. Recent Test/Build Reports
+    db.all(
+      `
+      SELECT 
+        r.id, r.task_id, r.revision, r.unity_version, r.test_suite, r.result,
+        r.passed_count, r.failed_count, r.build_result, r.source, r.verification_state,
+        r.created_at,
+        t.title as task_title
+      FROM test_reports r
+      LEFT JOIN tasks t ON r.task_id = t.id
+      ORDER BY r.created_at DESC
+      LIMIT 6
+    `
+    ),
+    // 7. Recent Activity Events
+    db.all(
+      `
+      SELECT 
+        a.*,
+        u.display_name as actor_name,
+        t.title as task_title
+      FROM activity_events a
+      LEFT JOIN users u ON a.actor_id = u.id
+      LEFT JOIN tasks t ON a.related_task_id = t.id
+      ORDER BY a.created_at DESC
+      LIMIT 10
+    `
+    )
+  ]);
+
   const statusMap: Record<string, number> = {};
   statusRows.forEach((r) => {
     statusMap[r.status] = r.count;
   });
 
-  const totalTasksStmt = db.prepare('SELECT COUNT(*) as count FROM tasks WHERE workspace_id = ? OR workspace_id IS NULL');
-  const totalTasks = (totalTasksStmt.get(workspaceId) as { count: number })?.count || 0;
+  const totalTasks = totalTasksRow?.count || 0;
 
   const openTasks =
     (statusMap['Backlog'] || 0) +
@@ -32,166 +220,25 @@ export async function getDashboardOverview(
     (statusMap['Ready to Integrate'] || 0) +
     (statusMap['Blocked'] || 0);
 
-  // Deadlines due today & overdue counts
-  const dueTodayStmt = db.prepare(`
-    SELECT COUNT(*) as count FROM tasks 
-    WHERE (workspace_id = ? OR workspace_id IS NULL)
-      AND deadline IS NOT NULL 
-      AND deadline >= ? AND deadline < ?
-      AND status != 'Verified Complete'
-  `);
-  const dueToday = (dueTodayStmt.get(workspaceId, nowIso, startOfTomorrowIso) as { count: number })?.count || 0;
+  const dueToday = dueTodayRow?.count || 0;
+  const overdueCount = overdueRow?.count || 0;
+  const dueThisWeek = dueThisWeekRow?.count || 0;
 
-  const overdueStmt = db.prepare(`
-    SELECT COUNT(*) as count FROM tasks 
-    WHERE (workspace_id = ? OR workspace_id IS NULL)
-      AND deadline IS NOT NULL 
-      AND deadline < ?
-      AND status != 'Verified Complete'
-  `);
-  const overdueCount = (overdueStmt.get(workspaceId, nowIso) as { count: number })?.count || 0;
-
-  // The studio week runs Saturday 00:00 to the following Saturday 00:00 in the
-  // studio time zone, so Friday 23:59:59 is the last included moment. Already
-  // overdue tasks are excluded here so they are not double counted.
-  const dueThisWeekStmt = db.prepare(`
-    SELECT COUNT(*) as count FROM tasks 
-    WHERE (workspace_id = ? OR workspace_id IS NULL)
-      AND deadline IS NOT NULL 
-      AND deadline >= ? AND deadline < ?
-      AND status != 'Verified Complete'
-  `);
-  const dueThisWeek = (dueThisWeekStmt.get(workspaceId, nowIso, endOfWeekIso) as { count: number })?.count || 0;
-
-  // 2. Test Reports summary
-  const testCountsStmt = db.prepare(`
-    SELECT result, COUNT(*) as count 
-    FROM test_reports 
-    GROUP BY result
-  `);
-  const testRows = testCountsStmt.all() as { result: string; count: number }[];
   const testMap: Record<string, number> = {};
   testRows.forEach((r) => {
     testMap[r.result] = r.count;
   });
 
-  // 3. Team Workloads summary across the 6 teams
-  const teamWorkloadStmt = db.prepare(`
-    SELECT 
-      tm.id,
-      tm.name,
-      tm.slug,
-      COUNT(DISTINCT mem.user_id) as member_count,
-      COUNT(DISTINCT CASE WHEN t.status != 'Verified Complete' THEN t.id END) as active_tasks_count,
-      COUNT(DISTINCT CASE WHEN t.deadline IS NOT NULL AND t.deadline < ? AND t.status != 'Verified Complete' THEN t.id END) as overdue_count
-    FROM teams tm
-    LEFT JOIN team_members mem ON mem.team_id = tm.id
-    LEFT JOIN tasks t ON t.team_id = tm.id AND (t.workspace_id = ? OR t.workspace_id IS NULL)
-    WHERE tm.workspace_id = ?
-    GROUP BY tm.id
-    ORDER BY tm.name ASC
-  `);
-  const teamWorkloads = teamWorkloadStmt.all(nowIso, workspaceId, workspaceId);
-
-  // 4. Developer Workload
-  const workloadStmt = db.prepare(`
-    SELECT 
-      u.id, 
-      u.display_name, 
-      u.username,
-      u.roles,
-      u.avatar_url,
-      COUNT(t.id) as assigned_tasks,
-      SUM(CASE WHEN t.status = 'In Progress' THEN 1 ELSE 0 END) as in_progress_tasks,
-      SUM(CASE WHEN t.status = 'Ready for Review' THEN 1 ELSE 0 END) as review_tasks,
-      SUM(CASE WHEN t.status = 'Blocked' THEN 1 ELSE 0 END) as blocked_tasks,
-      SUM(CASE WHEN t.status = 'Verified Complete' THEN 1 ELSE 0 END) as completed_tasks,
-      (SELECT COUNT(*) FROM reviews r WHERE r.reviewer_id = u.id AND r.decision = 'Pending') as pending_reviews_as_reviewer
-    FROM users u
-    JOIN workspace_members wm ON wm.user_id = u.id AND wm.workspace_id = ?
-    LEFT JOIN tasks t ON t.owner_id = u.id AND (t.workspace_id = ? OR t.workspace_id IS NULL)
-    WHERE u.id != 'usr_cindermarch_assistant'
-    GROUP BY u.id
-    ORDER BY assigned_tasks DESC
-  `);
-  const workload = workloadStmt.all(workspaceId, workspaceId);
-
-  // 4. Upcoming Deadlines with Strike Policy metadata
-  const deadlinesStmt = db.prepare(`
-    SELECT 
-      t.id, t.title, t.priority, t.status, t.deadline,
-      t.extended_deadline, t.is_deadline_exempt, t.deadline_exemption_reason,
-      t.reassignment_required, t.reassignment_reason,
-      u.display_name as owner_name
-    FROM tasks t
-    LEFT JOIN users u ON t.owner_id = u.id
-    WHERE (t.deadline IS NOT NULL OR t.extended_deadline IS NOT NULL) 
-      AND t.status != 'Verified Complete'
-      AND (t.workspace_id = ? OR t.workspace_id IS NULL)
-    ORDER BY COALESCE(t.extended_deadline, t.deadline) ASC
-    LIMIT 6
-  `);
-  const upcomingDeadlines = deadlinesStmt.all(workspaceId);
-
-  // Disciplinary & Strike Accountability Metrics
-  const strikesStmt = db.prepare(`SELECT COUNT(*) as count FROM strikes WHERE (workspace_id = ? OR workspace_id IS NULL) AND status = 'active'`);
-  const activeStrikesCount = (strikesStmt.get(workspaceId) as { count: number })?.count || 0;
-
-  const suspendedStmt = db.prepare(`SELECT COUNT(*) as count FROM workspace_members WHERE workspace_id = ? AND is_suspended = 1`);
-  const suspendedMembersCount = (suspendedStmt.get(workspaceId) as { count: number })?.count || 0;
-
-  const disputedStmt = db.prepare(`SELECT COUNT(*) as count FROM strikes WHERE (workspace_id = ? OR workspace_id IS NULL) AND status = 'disputed'`);
-  const disputedStrikesCount = (disputedStmt.get(workspaceId) as { count: number })?.count || 0;
-
-  // 5. Recent Review Decisions
-  const reviewsStmt = db.prepare(`
-    SELECT 
-      r.id, r.task_id, r.decision, r.findings, r.created_at, r.decision_at,
-      t.title as task_title,
-      u_dev.display_name as developer_name,
-      u_rev.display_name as reviewer_name
-    FROM reviews r
-    JOIN tasks t ON r.task_id = t.id
-    JOIN users u_dev ON r.developer_id = u_dev.id
-    JOIN users u_rev ON r.reviewer_id = u_rev.id
-    ORDER BY r.created_at DESC
-    LIMIT 6
-  `);
-  const recentReviews = reviewsStmt.all();
-
-  // 6. Recent Test/Build Reports
-  const reportsStmt = db.prepare(`
-    SELECT 
-      r.id, r.task_id, r.revision, r.unity_version, r.test_suite, r.result,
-      r.passed_count, r.failed_count, r.build_result, r.source, r.verification_state,
-      r.created_at,
-      t.title as task_title
-    FROM test_reports r
-    LEFT JOIN tasks t ON r.task_id = t.id
-    ORDER BY r.created_at DESC
-    LIMIT 6
-  `);
-  const recentReports = reportsStmt.all();
-
-  // 7. Recent Activity Events
-  const activityStmt = db.prepare(`
-    SELECT 
-      a.*,
-      u.display_name as actor_name,
-      t.title as task_title
-    FROM activity_events a
-    LEFT JOIN users u ON a.actor_id = u.id
-    LEFT JOIN tasks t ON a.related_task_id = t.id
-    ORDER BY a.created_at DESC
-    LIMIT 10
-  `);
-  const recentActivity = activityStmt.all();
+  const activeStrikesCount = activeStrikesRow?.count || 0;
+  const suspendedMembersCount = suspendedRow?.count || 0;
+  const disputedStrikesCount = disputedRow?.count || 0;
 
   // 8. Integrations real status
   const uvcsStatus = await getUVCSProvider().getStatus();
 
-  const cfgStmt = db.prepare('SELECT key, value_json FROM integration_configs');
-  const configs = cfgStmt.all() as { key: string; value_json: string }[];
+  const configs = await db.all<{ key: string; value_json: string }>(
+    'SELECT key, value_json FROM integration_configs'
+  );
   const configMap: Record<string, any> = {};
   configs.forEach((c) => {
     try {

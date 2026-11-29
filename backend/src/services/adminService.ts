@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
 import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
@@ -85,7 +85,7 @@ export class AdminService {
   /**
    * Log an administrative audit record (immutable)
    */
-  static logAudit(params: {
+  static async logAudit(params: {
     workspaceId: string;
     actorId: string;
     actorName: string;
@@ -96,24 +96,32 @@ export class AdminService {
     details?: any;
     reason?: string | null;
     ipAddress?: string | null;
-  }): void {
-    const db = getDb();
+    db?: Db | DatabaseSync;
+  }): Promise<void> {
+    const db = asDb(params.db ?? getDb());
     const built = this.buildAuditStatement(params);
-    db.prepare(built.sql).run(...((built.params ?? []) as SQLInputValue[]));
+    await db.run(built.sql, built.params ?? []);
   }
 
   /**
    * Get workspace Primary Owner and Super Admin status
    */
-  static getAdminOverview(workspaceId: string, callerUserId: string): AdminOverview {
-    const db = getDb();
+  static async getAdminOverview(
+    workspaceId: string,
+    callerUserId: string,
+    dbOrRaw: Db | DatabaseSync = getDb()
+  ): Promise<AdminOverview> {
+    const db = asDb(dbOrRaw);
 
     // 1. Fetch workspace record
-    const ws = db.prepare(`
+    const ws = await db.get<any>(
+      `
       SELECT id, name, owner_id, primary_owner_id, super_admin_limit
       FROM workspaces
       WHERE id = ?
-    `).get(workspaceId) as any;
+    `,
+      [workspaceId]
+    );
 
     if (!ws) {
       throw new Error(`Workspace '${workspaceId}' not found.`);
@@ -122,11 +130,14 @@ export class AdminService {
     const primaryOwnerId = ws.primary_owner_id || ws.owner_id;
 
     // 2. Fetch Primary Owner user record
-    const ownerUser = db.prepare(`
+    const ownerUser = await db.get<any>(
+      `
       SELECT id, username, display_name, email, avatar_url
       FROM users
       WHERE id = ?
-    `).get(primaryOwnerId) as any;
+    `,
+      [primaryOwnerId]
+    );
 
     const primaryOwner = {
       id: ownerUser?.id || primaryOwnerId,
@@ -137,7 +148,8 @@ export class AdminService {
     };
 
     // 3. Fetch appointed Super Admins (holding super_admin, excluding Primary Owner)
-    const superAdminsStmt = db.prepare(`
+    const superAdminRows = await db.all<any>(
+      `
       SELECT u.id, u.username, u.display_name, u.email, u.avatar_url, wm.joined_at as appointed_at
       FROM workspace_members wm
       JOIN users u ON wm.user_id = u.id
@@ -145,9 +157,11 @@ export class AdminService {
         AND wm.role = 'super_admin'
         AND wm.user_id != ?
       ORDER BY wm.joined_at ASC
-    `);
+    `,
+      [workspaceId, primaryOwnerId]
+    );
 
-    const superAdmins = (superAdminsStmt.all(workspaceId, primaryOwnerId) as any[]).map((row) => ({
+    const superAdmins = superAdminRows.map((row) => ({
       id: row.id,
       username: row.username,
       displayName: row.display_name,
@@ -161,7 +175,8 @@ export class AdminService {
     const availableSlots = Math.max(0, maxSlots - usedSlots);
 
     // 4. Counts
-    const memberCounts = db.prepare(`
+    const memberCounts = await db.get<any>(
+      `
       SELECT
         COUNT(*) as total,
         COUNT(CASE WHEN is_suspended = 0 AND (status = 'active' OR status IS NULL) THEN 1 END) as active,
@@ -170,11 +185,15 @@ export class AdminService {
         COUNT(CASE WHEN role = 'team_manager' THEN 1 END) as managers
       FROM workspace_members
       WHERE workspace_id = ?
-    `).get(workspaceId) as any;
+    `,
+      [workspaceId]
+    );
 
-    const teamCount = (db.prepare('SELECT COUNT(*) as c FROM teams WHERE workspace_id = ?').get(workspaceId) as any)?.c || 0;
-    const projectCount = (db.prepare('SELECT COUNT(*) as c FROM projects WHERE (workspace_id = ? OR workspace_id IS NULL)').get(workspaceId) as any)?.c || 0;
-    const invCount = (db.prepare("SELECT COUNT(*) as c FROM workspace_invitations WHERE workspace_id = ? AND status = 'pending'").get(workspaceId) as any)?.c || 0;
+    const teamCount = (await db.get<{ c: number }>('SELECT COUNT(*) as c FROM teams WHERE workspace_id = ?', [workspaceId]))?.c || 0;
+    const projectCount =
+      (await db.get<{ c: number }>('SELECT COUNT(*) as c FROM projects WHERE (workspace_id = ? OR workspace_id IS NULL)', [workspaceId]))?.c || 0;
+    const invCount =
+      (await db.get<{ c: number }>("SELECT COUNT(*) as c FROM workspace_invitations WHERE workspace_id = ? AND status = 'pending'", [workspaceId]))?.c || 0;
 
     return {
       primaryOwner,
@@ -434,22 +453,23 @@ export class AdminService {
     actorId: string;
     targetUserId: string;
     reason: string;
+    db?: Db | DatabaseSync;
   }): Promise<{ success: boolean }> {
     if (!params.reason || !params.reason.trim()) {
       throw new Error('A documented reason is required to suspend a member.');
     }
 
-    const db = getDb();
-    const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(params.workspaceId) as any;
+    const db = asDb(params.db ?? getDb());
+    const ws = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [params.workspaceId]);
     const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
 
     if (params.targetUserId === primaryOwnerId) {
       throw new Error('The Primary Owner account cannot be suspended.');
     }
 
-    const actorMember = db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(params.workspaceId, params.actorId) as any;
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    const targetUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.targetUserId) as any;
+    const actorMember = await db.get<any>('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?', [params.workspaceId, params.actorId]);
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
+    const targetUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.targetUserId]);
 
     const isAuthorized = params.actorId === primaryOwnerId || actorMember?.role === 'super_admin' || actorMember?.role === 'owner';
     if (!isAuthorized) {
@@ -458,11 +478,14 @@ export class AdminService {
 
     const now = new Date().toISOString();
 
-    db.prepare(`
+    await db.run(
+      `
       UPDATE workspace_members
       SET is_suspended = 1, status = 'suspended', suspended_at = ?, suspension_reason = ?
       WHERE workspace_id = ? AND user_id = ?
-    `).run(now, params.reason.trim(), params.workspaceId, params.targetUserId);
+    `,
+      [now, params.reason.trim(), params.workspaceId, params.targetUserId]
+    );
 
     // Access is enforced on every request by the workspace membership checks in
     // authMiddleware, so suspension takes effect immediately without sessions.
@@ -475,7 +498,8 @@ export class AdminService {
       targetType: 'user',
       targetId: params.targetUserId,
       targetName: targetUser?.display_name || params.targetUserId,
-      reason: params.reason.trim()
+      reason: params.reason.trim(),
+      db
     });
 
     return { success: true };
@@ -489,18 +513,19 @@ export class AdminService {
     actorId: string;
     targetUserId: string;
     reason: string;
+    db?: Db | DatabaseSync;
   }): Promise<{ success: boolean }> {
     if (!params.reason || !params.reason.trim()) {
       throw new Error('A documented reason is required to reinstate a suspended member.');
     }
 
-    const db = getDb();
-    const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(params.workspaceId) as any;
+    const db = asDb(params.db ?? getDb());
+    const ws = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [params.workspaceId]);
     const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
 
-    const actorMember = db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(params.workspaceId, params.actorId) as any;
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    const targetUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.targetUserId) as any;
+    const actorMember = await db.get<any>('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?', [params.workspaceId, params.actorId]);
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
+    const targetUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.targetUserId]);
 
     const isAuthorized = params.actorId === primaryOwnerId || actorMember?.role === 'super_admin' || actorMember?.role === 'owner';
     if (!isAuthorized) {
@@ -509,11 +534,14 @@ export class AdminService {
 
     const now = new Date().toISOString();
 
-    db.prepare(`
+    await db.run(
+      `
       UPDATE workspace_members
       SET is_suspended = 0, status = 'active', reinstated_at = ?, reinstated_by = ?, reinstatement_reason = ?
       WHERE workspace_id = ? AND user_id = ?
-    `).run(now, params.actorId, params.reason.trim(), params.workspaceId, params.targetUserId);
+    `,
+      [now, params.actorId, params.reason.trim(), params.workspaceId, params.targetUserId]
+    );
 
     await this.logAudit({
       workspaceId: params.workspaceId,
@@ -523,7 +551,8 @@ export class AdminService {
       targetType: 'user',
       targetId: params.targetUserId,
       targetName: targetUser?.display_name || params.targetUserId,
-      reason: params.reason.trim()
+      reason: params.reason.trim(),
+      db
     });
 
     return { success: true };
@@ -538,24 +567,28 @@ export class AdminService {
     fromUserId: string;
     toUserId: string;
     reason?: string;
+    db?: Db | DatabaseSync;
   }): Promise<{ success: boolean; reassignedCount: number }> {
-    const db = getDb();
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    const fromUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.fromUserId) as any;
-    const toUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.toUserId) as any;
+    const db = asDb(params.db ?? getDb());
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
+    const fromUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.fromUserId]);
+    const toUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.toUserId]);
 
     if (!toUser) {
       throw new Error('Target new owner not found.');
     }
 
     const now = new Date().toISOString();
-    const info = db.prepare(`
+    const info = await db.run(
+      `
       UPDATE tasks
       SET owner_id = ?, updated_at = ?
       WHERE owner_id = ? 
         AND (workspace_id = ? OR workspace_id IS NULL)
         AND status != 'Verified Complete'
-    `).run(params.toUserId, now, params.fromUserId, params.workspaceId);
+    `,
+      [params.toUserId, now, params.fromUserId, params.workspaceId]
+    );
 
     const count = Number(info.changes);
 
@@ -568,7 +601,8 @@ export class AdminService {
       targetId: params.fromUserId,
       targetName: `From ${fromUser?.display_name || params.fromUserId} to ${toUser.display_name}`,
       details: { taskCount: count, fromUserId: params.fromUserId, toUserId: params.toUserId },
-      reason: params.reason || `Workload reassignment of ${count} task(s).`
+      reason: params.reason || `Workload reassignment of ${count} task(s).`,
+      db
     });
 
     return { success: true, reassignedCount: count };
@@ -584,6 +618,7 @@ export class AdminService {
     teamId?: string | null;
     actorId?: string;
     actorName?: string;
+    db?: Db | DatabaseSync;
   }): Promise<{
     id: string;
     workspaceId: string;
@@ -594,7 +629,7 @@ export class AdminService {
     expiresAt: string;
     inviteUrl: string;
   }> {
-    const db = getDb();
+    const db = asDb(params.db ?? getDb());
     const role = params.role || 'developer';
     if (!isInvitableRole(role)) {
       throw new Error(`Role '${role}' cannot be granted via invitation. Allowed roles: ${INVITABLE_ROLES.join(', ')}.`);
@@ -608,10 +643,13 @@ export class AdminService {
     const now = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
-    db.prepare(`
+    await db.run(
+      `
       INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, team_id, status, invited_by, created_at, expires_at)
       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-    `).run(id, params.workspaceId, email, invitationToken, role, params.teamId || null, actorId, now, expiresAt);
+    `,
+      [id, params.workspaceId, email, invitationToken, role, params.teamId || null, actorId, now, expiresAt]
+    );
 
     await this.logAudit({
       workspaceId: params.workspaceId,
@@ -621,7 +659,8 @@ export class AdminService {
       targetType: 'invitation',
       targetId: id,
       targetName: email,
-      details: { email, role, teamId: params.teamId }
+      details: { email, role, teamId: params.teamId },
+      db
     });
 
     return {
@@ -645,13 +684,14 @@ export class AdminService {
     actorId: string;
     targetUserId: string;
     newRole: UserRole;
+    db?: Db | DatabaseSync;
   }): Promise<{ success: boolean; previousRole: string; newRole: string }> {
-    const db = getDb();
-    const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(params.workspaceId) as any;
+    const db = asDb(params.db ?? getDb());
+    const ws = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [params.workspaceId]);
     const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
 
     // 1. Verify caller authorization
-    const actorMember = db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(params.workspaceId, params.actorId) as any;
+    const actorMember = await db.get<any>('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?', [params.workspaceId, params.actorId]);
     const isAuthorized = params.actorId === primaryOwnerId || actorMember?.role === 'owner' || actorMember?.role === 'super_admin' || actorMember?.role === 'admin';
     if (!isAuthorized) {
       throw new Error('Access denied: You do not have authority to change member roles.');
@@ -668,7 +708,7 @@ export class AdminService {
     }
 
     // 4. Fetch target member and protect Super Admins from routine role changes
-    const currentMember = db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(params.workspaceId, params.targetUserId) as any;
+    const currentMember = await db.get<any>('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?', [params.workspaceId, params.targetUserId]);
     if (!currentMember) {
       throw new Error(`Member '${params.targetUserId}' not found in workspace.`);
     }
@@ -678,15 +718,18 @@ export class AdminService {
       throw new Error("Super Admin accounts can only be revoked by the Primary Owner through the dedicated Super Admin Governance portal.");
     }
 
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    const targetUser = db.prepare('SELECT display_name, roles FROM users WHERE id = ?').get(params.targetUserId) as any;
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
+    const targetUser = await db.get<any>('SELECT display_name, roles FROM users WHERE id = ?', [params.targetUserId]);
 
     // 5. Update workspace_members
-    db.prepare(`
+    await db.run(
+      `
       UPDATE workspace_members
       SET role = ?
       WHERE workspace_id = ? AND user_id = ?
-    `).run(params.newRole, params.workspaceId, params.targetUserId);
+    `,
+      [params.newRole, params.workspaceId, params.targetUserId]
+    );
 
     // 6. Update users.roles JSON array
     let roles: string[] = [];
@@ -696,11 +739,11 @@ export class AdminService {
     roles = roles.filter((r) => r !== 'super_admin' && r !== 'owner' && r !== 'admin' && r !== 'team_manager' && r !== 'team_member' && r !== 'developer' && r !== 'reviewer');
     roles.unshift(params.newRole);
 
-    db.prepare('UPDATE users SET roles = ?, updated_at = ? WHERE id = ?').run(
+    await db.run('UPDATE users SET roles = ?, updated_at = ? WHERE id = ?', [
       JSON.stringify(roles),
       new Date().toISOString(),
       params.targetUserId
-    );
+    ]);
 
     // 7. Audit log with previous and new role values
     await this.logAudit({
@@ -712,7 +755,8 @@ export class AdminService {
       targetId: params.targetUserId,
       targetName: targetUser?.display_name || params.targetUserId,
       details: { previousRole, newRole: params.newRole },
-      reason: `Workspace role changed from ${previousRole} to ${params.newRole}.`
+      reason: `Workspace role changed from ${previousRole} to ${params.newRole}.`,
+      db
     });
 
     return { success: true, previousRole, newRole: params.newRole };
@@ -727,28 +771,35 @@ export class AdminService {
     userId: string;
     role?: UserRole;
     teamId?: string;
+    db?: Db | DatabaseSync;
   }): Promise<{ success: boolean }> {
-    const db = getDb();
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    const targetUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.userId) as any;
+    const db = asDb(params.db ?? getDb());
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
+    const targetUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.userId]);
     const assignedRole = params.role || 'team_member';
     if (assignedRole === 'owner' || assignedRole === 'super_admin') {
       throw new Error("Super Admin or Owner roles cannot be granted via membership approval.");
     }
     const now = new Date().toISOString();
 
-    db.prepare(`
+    await db.run(
+      `
       UPDATE workspace_members
       SET status = 'active', role = ?
       WHERE workspace_id = ? AND user_id = ?
-    `).run(assignedRole, params.workspaceId, params.userId);
+    `,
+      [assignedRole, params.workspaceId, params.userId]
+    );
 
     if (params.teamId) {
-      db.prepare(`
+      await db.run(
+        `
         INSERT INTO team_members (id, team_id, user_id, role, joined_at)
         VALUES (?, ?, ?, 'member', ?)
         ON CONFLICT(team_id, user_id) DO NOTHING
-      `).run(`tm_${uuidv4().slice(0, 8)}`, params.teamId, params.userId, now);
+      `,
+        [`tm_${uuidv4().slice(0, 8)}`, params.teamId, params.userId, now]
+      );
     }
 
     await this.logAudit({
@@ -759,7 +810,8 @@ export class AdminService {
       targetType: 'user',
       targetId: params.userId,
       targetName: targetUser?.display_name || params.userId,
-      details: { assignedRole, teamId: params.teamId }
+      details: { assignedRole, teamId: params.teamId },
+      db
     });
 
     return { success: true };
@@ -773,16 +825,20 @@ export class AdminService {
     actorId: string;
     userId: string;
     reason?: string;
+    db?: Db | DatabaseSync;
   }): Promise<{ success: boolean }> {
-    const db = getDb();
-    const actorUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.actorId) as any;
-    const targetUser = db.prepare('SELECT display_name FROM users WHERE id = ?').get(params.userId) as any;
+    const db = asDb(params.db ?? getDb());
+    const actorUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.actorId]);
+    const targetUser = await db.get<any>('SELECT display_name FROM users WHERE id = ?', [params.userId]);
 
-    db.prepare(`
+    await db.run(
+      `
       UPDATE workspace_members
       SET status = 'rejected'
       WHERE workspace_id = ? AND user_id = ?
-    `).run(params.workspaceId, params.userId);
+    `,
+      [params.workspaceId, params.userId]
+    );
 
     await this.logAudit({
       workspaceId: params.workspaceId,
@@ -792,7 +848,8 @@ export class AdminService {
       targetType: 'user',
       targetId: params.userId,
       targetName: targetUser?.display_name || params.userId,
-      reason: params.reason || 'Membership request rejected.'
+      reason: params.reason || 'Membership request rejected.',
+      db
     });
 
     return { success: true };
@@ -801,14 +858,15 @@ export class AdminService {
   /**
    * Fetch immutable Admin Audit Log records
    */
-  static getAuditLog(params: {
+  static async getAuditLog(params: {
     workspaceId: string;
     limit?: number;
     offset?: number;
     action?: string;
     search?: string;
-  }): { auditEvents: AdminAuditEntry[]; events: AdminAuditEntry[]; total: number } {
-    const db = getDb();
+    db?: Db | DatabaseSync;
+  }): Promise<{ auditEvents: AdminAuditEntry[]; events: AdminAuditEntry[]; total: number }> {
+    const db = asDb(params.db ?? getDb());
     const limit = Math.min(params.limit || 50, 100);
     const offset = params.offset || 0;
 
@@ -826,17 +884,18 @@ export class AdminService {
       queryParams.push(s, s, s, s);
     }
 
-    const countStmt = db.prepare(`SELECT COUNT(*) as c FROM admin_audit_log ${whereClause}`);
-    const total = (countStmt.get(...queryParams) as any)?.c || 0;
+    const total = (await db.get<{ c: number }>(`SELECT COUNT(*) as c FROM admin_audit_log ${whereClause}`, queryParams))?.c || 0;
 
-    const listStmt = db.prepare(`
+    const auditEvents = await db.all<AdminAuditEntry>(
+      `
       SELECT * FROM admin_audit_log
       ${whereClause}
       ORDER BY created_at DESC
       LIMIT ? OFFSET ?
-    `);
+    `,
+      [...queryParams, limit, offset]
+    );
 
-    const auditEvents = listStmt.all(...queryParams, limit, offset) as unknown as AdminAuditEntry[];
     return { auditEvents, events: auditEvents, total };
   }
 }
