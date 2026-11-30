@@ -231,6 +231,86 @@ export function buildParityFixture(): DatabaseSync {
   return db;
 }
 
+export const BATCH2_SNAPSHOT_TABLES = [
+  'uvcs_changesets',
+  'task_changesets',
+  'reviews',
+  'evidence',
+  'test_reports',
+  'tasks',
+  'activity_events',
+  'notifications'
+] as const;
+
+export function buildBatch2ParityFixture(): DatabaseSync {
+  const db = buildParityFixture();
+  const t0 = '2026-11-01T10:00:00.000Z';
+  const t1 = '2026-11-10T10:00:00.000Z';
+
+  // Second workspace + project + task for cross-workspace scoping tests
+  db.prepare(`
+    INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+    VALUES ('ws_other', 'Other Studio', 'other-studio', 'usr_owner', 'usr_owner', ?, ?)
+  `).run(t0, t0);
+
+  db.prepare(`
+    INSERT INTO projects (id, workspace_id, name, description, repository_id, created_at)
+    VALUES ('other-proj', 'ws_other', 'Other Project', 'External', 'Other-Main@other', ?)
+  `).run(t0);
+
+  db.prepare(`
+    INSERT INTO tasks (
+      id, title, description, project_id, workspace_id, team_id, owner_id, reviewer_id,
+      priority, status, deadline, creator_id, created_at, updated_at
+    ) VALUES
+      ('T6-OTHER-WS', 'Other Workspace Task', 'Desc', 'other-proj', 'ws_other', NULL, 'usr_owner', NULL, 'P1', 'In Progress', '2026-12-05T12:00:00.000Z', 'usr_owner', ?, ?),
+      ('T6-REV-READY', 'Review Ready Task', 'Desc', 'terminal-6', 'ws_cindermarch', 'team_engine', 'usr_dev', 'usr_rev', 'P1', 'Ready for Review', '2026-12-05T12:00:00.000Z', 'usr_mgr', ?, ?),
+      ('T6-REV-INPROG', 'Review In Progress Task', 'Desc', 'terminal-6', 'ws_cindermarch', 'team_engine', 'usr_dev', 'usr_rev', 'P1', 'In Progress', '2026-12-05T12:00:00.000Z', 'usr_mgr', ?, ?)
+  `).run(t0, t0, t0, t0, t0, t0);
+
+  // Additional changesets & links
+  db.prepare(`
+    INSERT INTO uvcs_changesets (id, repository_id, changeset_id, branch, comment, author, timestamp, source, validation_status, created_by, created_at)
+    VALUES
+      ('cs_seed_b2_1', 'Terminal6-Main@cindermarch', 'cs:200', '/main', 'Seeded changeset 200', 'dev', ?, 'manual', 'unverified_manual', 'usr_dev', ?),
+      ('cs_seed_b2_2', 'Terminal6-Main@cindermarch', 'cs:201', '/main/feat', 'Seeded changeset 201', 'mgr', ?, 'manual', 'unverified_manual', 'usr_mgr', ?)
+  `).run(t1, t1, t1, t1);
+
+  db.prepare(`
+    INSERT INTO task_changesets (id, task_id, changeset_id, linked_by, created_at)
+    VALUES ('tc_seed_b2_1', 'T6-REV-READY', 'cs_seed_b2_1', 'usr_dev', ?)
+  `).run(t1);
+
+  // Reviews in Pending, Approved, Changes Requested
+  db.prepare(`
+    INSERT INTO reviews (id, task_id, developer_id, reviewer_id, changeset_id, checklist_json, decision, findings, required_fixes, created_at, decision_at)
+    VALUES
+      ('rev_seed_pending_1', 'T6-REV-READY', 'usr_dev', 'usr_rev', 'cs_seed_b2_1', '[{"id":"chk_scope","label":"Scope","passed":true}]', 'Pending', NULL, NULL, ?, NULL),
+      ('rev_seed_pending_2', 'T6-REV-READY', 'usr_dev', 'usr_rev', 'cs_seed_b2_1', '[]', 'Pending', NULL, NULL, ?, NULL),
+      ('rev_seed_pending_3', 'T6-REV-INPROG', 'usr_dev', 'usr_rev', NULL, '[]', 'Pending', NULL, NULL, ?, NULL),
+      ('rev_seed_changes_1', 'T6-REV-INPROG', 'usr_dev', 'usr_rev', NULL, '[]', 'Changes Requested', 'Needs tests', 'Add unit tests', ?, ?)
+  `).run(t0, t1, t1, t0, t1);
+
+  // Evidence rows (no stored_filename on disk so deleteEvidence never touches filesystem)
+  db.prepare(`
+    INSERT INTO evidence (id, task_id, uploader_id, original_filename, stored_filename, file_path, content_type, file_size, evidence_type, description, external_url, related_changeset_id, created_at)
+    VALUES
+      ('ev_seed_link', 'T6-REV-READY', 'usr_mgr', 'build-link.txt', '', '', 'text/plain', 0, 'external_link', 'External build', 'https://example.test/build', 'cs_seed_b2_1', ?),
+      ('ev_seed_notask', NULL, 'usr_dev', 'standalone.log', '', '', 'text/plain', 128, 'test_log', 'Standalone log', NULL, NULL, ?),
+      ('ev_seed_other_ws', 'T6-OTHER-WS', 'usr_owner', 'other.png', '', '', 'image/png', 256, 'screenshot', 'Other workspace evidence', NULL, NULL, ?)
+  `).run(t0, t1, t1);
+
+  // Test reports of each result and source
+  db.prepare(`
+    INSERT INTO test_reports (id, task_id, repository_id, revision, unity_version, test_suite, result, passed_count, failed_count, skipped_count, build_result, runner_identity, source, verification_state, start_time, end_time, created_by, created_at)
+    VALUES
+      ('rpt_seed_auto_pass', 'T6-REV-READY', 'Terminal6-Main@cindermarch', 'cs:200', '6000.0.25f1', 'PlayMode', 'Passed', 12, 0, 0, 'Success', 'CI-Runner', 'utf_runner', 'automated_verified', ?, ?, 'usr_dev', ?),
+      ('rpt_seed_err', 'T6-REV-INPROG', 'Terminal6-Main@cindermarch', 'cs:201', '6000.0.25f1', 'EditMode', 'Error', 0, 1, 0, 'Failed', 'LocalRunner', 'manual', 'manual_unverified', ?, ?, 'usr_mgr', ?)
+  `).run(t0, t0, t0, t1, t1, t1);
+
+  return db;
+}
+
 export function snapshotTable(db: DatabaseSync, table: string): Array<Record<string, unknown>> {
   const rows = db.prepare(`SELECT * FROM ${table} ORDER BY id ASC`).all() as Array<Record<string, unknown>>;
   return rows.map((r) => ({ ...r }));
@@ -239,6 +319,14 @@ export function snapshotTable(db: DatabaseSync, table: string): Array<Record<str
 export function snapshotBatch1Tables(db: DatabaseSync): Record<string, Array<Record<string, unknown>>> {
   const out: Record<string, Array<Record<string, unknown>>> = {};
   for (const table of BATCH1_SNAPSHOT_TABLES) {
+    out[table] = snapshotTable(db, table);
+  }
+  return out;
+}
+
+export function snapshotBatch2Tables(db: DatabaseSync): Record<string, Array<Record<string, unknown>>> {
+  const out: Record<string, Array<Record<string, unknown>>> = {};
+  for (const table of BATCH2_SNAPSHOT_TABLES) {
     out[table] = snapshotTable(db, table);
   }
   return out;
