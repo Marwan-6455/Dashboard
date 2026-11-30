@@ -1,8 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { Review, ReviewChecklistItem, ReviewDecision } from '../types/index.js';
-import { recordActivity } from './activityService.js';
-import { createNotification } from './notificationService.js';
+import { buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
 
 export const DEFAULT_REVIEW_CHECKLIST: ReviewChecklistItem[] = [
   { id: 'chk_scope', label: 'Correct task and scope alignment', passed: false },
@@ -25,8 +27,9 @@ export async function createReviewRequest(
     checklist?: ReviewChecklistItem[];
   },
   requesterId: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<Review> {
+  const db = asDb(dbInput);
   // Check self-review restriction on creation
   if (data.reviewerId === data.developerId) {
     throw new Error('Self-review violation: A developer cannot be assigned to review their own work.');
@@ -35,50 +38,68 @@ export async function createReviewRequest(
   const reviewId = `rev_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
   const checklist = data.checklist || DEFAULT_REVIEW_CHECKLIST;
+  const checklistJson = JSON.stringify(checklist);
 
-  const stmt = db.prepare(`
-    INSERT INTO reviews (
-      id, task_id, developer_id, reviewer_id, changeset_id,
-      checklist_json, decision, findings, required_fixes, created_at, decision_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'Pending', null, null, ?, null)
-  `);
+  const task = await db.get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', [data.taskId]);
 
-  stmt.run(
-    reviewId,
-    data.taskId,
-    data.developerId,
-    data.reviewerId,
-    data.changesetId || null,
-    JSON.stringify(checklist),
-    now
-  );
+  const activityStmt = buildActivityStatement({
+    actorId: requesterId,
+    action: 'review_requested',
+    relatedTaskId: data.taskId,
+    previousValue: task?.status || null,
+    newValue: 'Ready for Review',
+    source: 'review',
+    metadata: { reviewId, reviewerId: data.reviewerId, developerId: data.developerId }
+  });
 
-  // Set task status to Ready for Review if it is currently In Progress or Changes Requested
-  const taskStmt = db.prepare('SELECT status FROM tasks WHERE id = ?');
-  const task = taskStmt.get(data.taskId) as { status: string } | undefined;
-  if (task && (task.status === 'In Progress' || task.status === 'Changes Requested' || task.status === 'Backlog')) {
-    db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run('Ready for Review', now, data.taskId);
-  }
+  const notifId = `notif_${Date.now()}_${uuidv4().slice(0, 8)}`;
+  const notifNow = new Date().toISOString();
 
-  await recordActivity(
-    requesterId,
-    'review_requested',
-    data.taskId,
-    task?.status || null,
-    'Ready for Review',
-    'review',
-    { reviewId, reviewerId: data.reviewerId, developerId: data.developerId },
-    db
-  );
+  const statements: DbBatchStatement[] = [
+    {
+      sql: `
+        INSERT INTO reviews (
+          id, task_id, developer_id, reviewer_id, changeset_id,
+          checklist_json, decision, findings, required_fixes, created_at, decision_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'Pending', null, null, ?, null)
+      `,
+      params: [
+        reviewId,
+        data.taskId,
+        data.developerId,
+        data.reviewerId,
+        data.changesetId || null,
+        checklistJson,
+        now
+      ]
+    },
+    {
+      sql: `
+        UPDATE tasks
+        SET status = ?, updated_at = ?
+        WHERE id = ? AND status IN ('In Progress', 'Changes Requested', 'Backlog')
+      `,
+      params: ['Ready for Review', now, data.taskId]
+    },
+    activityStmt,
+    {
+      sql: `
+        INSERT INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+      `,
+      params: [
+        notifId,
+        data.reviewerId,
+        'review_requested',
+        'Review Requested',
+        `You were assigned as reviewer for task ${data.taskId}`,
+        data.taskId,
+        notifNow
+      ]
+    }
+  ];
 
-  await createNotification(
-    data.reviewerId,
-    'review_requested',
-    'Review Requested',
-    `You were assigned as reviewer for task ${data.taskId}`,
-    data.taskId,
-    db
-  );
+  await db.batch(statements);
 
   return {
     id: reviewId,
@@ -86,7 +107,7 @@ export async function createReviewRequest(
     developer_id: data.developerId,
     reviewer_id: data.reviewerId,
     changeset_id: data.changesetId || null,
-    checklist_json: JSON.stringify(checklist),
+    checklist_json: checklistJson,
     decision: 'Pending',
     findings: null,
     required_fixes: null,
@@ -104,10 +125,10 @@ export async function submitReviewDecision(
     checklist?: ReviewChecklistItem[];
   },
   reviewerId: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<any> {
-  const getStmt = db.prepare('SELECT * FROM reviews WHERE id = ?');
-  const review = getStmt.get(reviewId) as any;
+  const db = asDb(dbInput);
+  const review = await db.get<any>('SELECT * FROM reviews WHERE id = ?', [reviewId]);
 
   if (!review) {
     throw new Error(`Review ${reviewId} not found.`);
@@ -122,8 +143,7 @@ export async function submitReviewDecision(
 
   // If reviewerId does not match assigned reviewer_id, ensure reviewer has admin/reviewer role
   if (review.reviewer_id !== reviewerId) {
-    const userStmt = db.prepare('SELECT roles FROM users WHERE id = ?');
-    const user = userStmt.get(reviewerId) as { roles: string } | undefined;
+    const user = await db.get<{ roles: string }>('SELECT roles FROM users WHERE id = ?', [reviewerId]);
     const roles: string[] = user ? JSON.parse(user.roles) : [];
     if (!roles.includes('admin') && !roles.includes('reviewer')) {
       const err: any = new Error('Unauthorized: You are not the assigned reviewer or an authorized reviewer.');
@@ -139,37 +159,55 @@ export async function submitReviewDecision(
 
   const now = new Date().toISOString();
   const checklistJson = data.checklist ? JSON.stringify(data.checklist) : review.checklist_json;
+  const reviewGuardClause = 'EXISTS (SELECT 1 FROM reviews WHERE id = ? AND decision = ? AND decision_at = ?)';
+  const reviewGuardParams = [reviewId, data.decision, now];
 
-  const updateStmt = db.prepare(`
-    UPDATE reviews
-    SET decision = ?, findings = ?, required_fixes = ?, checklist_json = ?, reviewer_id = ?, decision_at = ?
-    WHERE id = ?
-  `);
+  const statements: DbBatchStatement[] = [
+    {
+      sql: `
+        UPDATE reviews
+        SET decision = ?, findings = ?, required_fixes = ?, checklist_json = ?, reviewer_id = ?, decision_at = ?
+        WHERE id = ? AND decision = 'Pending'
+      `,
+      params: [
+        data.decision,
+        data.findings?.trim() || null,
+        data.requiredFixes?.trim() || null,
+        checklistJson,
+        reviewerId,
+        now,
+        reviewId
+      ]
+    }
+  ];
 
-  updateStmt.run(
-    data.decision,
-    data.findings?.trim() || null,
-    data.requiredFixes?.trim() || null,
-    checklistJson,
-    reviewerId,
-    now,
-    reviewId
-  );
-
-  // Update task status based on review decision
-  const taskStmt = db.prepare('SELECT status FROM tasks WHERE id = ?');
-  const task = taskStmt.get(review.task_id) as { status: string } | undefined;
-
-  let newStatus = task?.status;
-  if (data.decision === 'Approved' && task?.status === 'Ready for Review') {
-    newStatus = 'Ready to Integrate';
-    db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run(newStatus, now, review.task_id);
+  if (data.decision === 'Approved') {
+    statements.push({
+      sql: `
+        UPDATE tasks
+        SET status = 'Ready to Integrate', updated_at = ?
+        WHERE id = ? AND status = 'Ready for Review' AND ${reviewGuardClause}
+      `,
+      params: [now, review.task_id, ...reviewGuardParams]
+    });
   } else if (data.decision === 'Changes Requested') {
-    newStatus = 'Changes Requested';
-    db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run(newStatus, now, review.task_id);
+    statements.push({
+      sql: `
+        UPDATE tasks
+        SET status = 'Changes Requested', updated_at = ?
+        WHERE id = ? AND ${reviewGuardClause}
+      `,
+      params: [now, review.task_id, ...reviewGuardParams]
+    });
   } else if (data.decision === 'Rejected') {
-    newStatus = 'Blocked';
-    db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run(newStatus, now, review.task_id);
+    statements.push({
+      sql: `
+        UPDATE tasks
+        SET status = 'Blocked', updated_at = ?
+        WHERE id = ? AND ${reviewGuardClause}
+      `,
+      params: [now, review.task_id, ...reviewGuardParams]
+    });
   }
 
   // Record audit activity
@@ -180,38 +218,62 @@ export async function submitReviewDecision(
       ? 'changes_requested'
       : 'review_rejected';
 
-  await recordActivity(
-    reviewerId,
-    actionName,
-    review.task_id,
-    review.decision,
-    data.decision,
-    'review',
-    { reviewId, findings: data.findings, requiredFixes: data.requiredFixes },
-    db
+  statements.push(
+    buildGuardedActivityStatement(
+      {
+        actorId: reviewerId,
+        action: actionName,
+        relatedTaskId: review.task_id,
+        previousValue: review.decision,
+        newValue: data.decision,
+        source: 'review',
+        metadata: { reviewId, findings: data.findings, requiredFixes: data.requiredFixes }
+      },
+      reviewGuardClause,
+      reviewGuardParams
+    )
   );
 
-  await createNotification(
-    review.developer_id,
-    'review_decision',
-    `Review ${data.decision}`,
-    `Review for ${review.task_id} has been marked: ${data.decision}`,
-    review.task_id,
-    db
-  );
+  const notifId = `notif_${Date.now()}_${uuidv4().slice(0, 8)}`;
+  const notifNow = new Date().toISOString();
+  statements.push({
+    sql: `
+      INSERT INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at)
+      SELECT ?, ?, ?, ?, ?, ?, 0, ?
+      WHERE ${reviewGuardClause}
+    `,
+    params: [
+      notifId,
+      review.developer_id,
+      'review_decision',
+      `Review ${data.decision}`,
+      `Review for ${review.task_id} has been marked: ${data.decision}`,
+      review.task_id,
+      notifNow,
+      ...reviewGuardParams
+    ]
+  });
+
+  const results = await db.batch(statements);
+  if (results[0].changes !== 1) {
+    const err: any = new Error(`Review ${reviewId} has already been decided.`);
+    err.statusCode = 409;
+    throw err;
+  }
 
   return await getReviewById(reviewId, db);
 }
 
-export function getReviews(
+export async function getReviews(
   filters: {
     taskId?: string;
     decision?: string;
     reviewerId?: string;
     developerId?: string;
   } = {},
-  db = getDb()
-): any[] {
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any[]> {
+  const db = asDb(dbInput);
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -234,7 +296,7 @@ export function getReviews(
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const stmt = db.prepare(`
+  const rows = await db.all<any>(`
     SELECT 
       r.*,
       t.title as task_title,
@@ -253,16 +315,20 @@ export function getReviews(
     LEFT JOIN uvcs_changesets cs ON r.changeset_id = cs.id
     ${whereClause}
     ORDER BY r.created_at DESC
-  `);
+  `, params);
 
-  return stmt.all(...params).map((row: any) => ({
+  return rows.map((row: any) => ({
     ...row,
     checklist: JSON.parse(row.checklist_json || '[]')
   }));
 }
 
-export function getReviewById(reviewId: string, db = getDb()): any {
-  const stmt = db.prepare(`
+export async function getReviewById(
+  reviewId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any> {
+  const db = asDb(dbInput);
+  const row = await db.get<any>(`
     SELECT 
       r.*,
       t.title as task_title,
@@ -280,9 +346,8 @@ export function getReviewById(reviewId: string, db = getDb()): any {
     JOIN users u_rev ON r.reviewer_id = u_rev.id
     LEFT JOIN uvcs_changesets cs ON r.changeset_id = cs.id
     WHERE r.id = ?
-  `);
+  `, [reviewId]);
 
-  const row = stmt.get(reviewId) as any;
   if (!row) return null;
   return {
     ...row,

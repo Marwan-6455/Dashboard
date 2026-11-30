@@ -3254,13 +3254,14 @@ describe('Batch 2 services golden characterization', () => {
         'usr_rev',
         db
       );
-      const second = await submitReviewDecision(
-        'rev_seed_pending_1',
-        { decision: 'Rejected', findings: 'Late override' },
-        'usr_rev',
-        db
-      );
-      expect(second.decision).toBe('Rejected');
+      await expect(
+        submitReviewDecision(
+          'rev_seed_pending_1',
+          { decision: 'Rejected', findings: 'Late override' },
+          'usr_rev',
+          db
+        )
+      ).rejects.toThrow('Review rev_seed_pending_1 has already been decided.');
     });
   });
 
