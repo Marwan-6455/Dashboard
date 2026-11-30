@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { parseHttpUrl } from '../utils/safeUrl.js';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -1027,9 +1028,16 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                             <Download size={12} /> View
                           </a>
                         ) : ev.external_url ? (
-                          <a href={ev.external_url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm" style={{ padding: '2px 8px', fontSize: '11px' }}>
-                            <ExternalLink size={12} /> Link
-                          </a>
+                          (() => {
+                            const safeUrl = parseHttpUrl(ev.external_url);
+                            return safeUrl ? (
+                              <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm" style={{ padding: '2px 8px', fontSize: '11px' }}>
+                                <ExternalLink size={12} /> Link
+                              </a>
+                            ) : (
+                              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{ev.external_url}</span>
+                            );
+                          })()
                         ) : null}
                       </div>
                     ))}

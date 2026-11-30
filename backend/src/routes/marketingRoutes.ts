@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { MarketingService } from '../services/marketingService.js';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { normalizeOptionalHttpUrl } from '../utils/safeUrl.js';
 
 export const marketingRouter = Router();
 
@@ -43,6 +44,12 @@ marketingRouter.post('/', authMiddleware, asyncHandler(async (req: Authenticated
       return;
     }
 
+    const urlCheck = normalizeOptionalHttpUrl(external_url);
+    if (!urlCheck.valid) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+
     const id = `mkt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const item = await MarketingService.createMarketingItem({
       id,
@@ -55,7 +62,7 @@ marketingRouter.post('/', authMiddleware, asyncHandler(async (req: Authenticated
       scheduled_date: scheduled_date || null,
       status: status || 'Idea',
       owner_id: req.user!.id,
-      external_url: external_url || null,
+      external_url: urlCheck.url,
       deliverables: deliverables || null
     });
 
@@ -68,7 +75,16 @@ marketingRouter.post('/', authMiddleware, asyncHandler(async (req: Authenticated
 // Update item
 marketingRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const item = await MarketingService.updateMarketingItem(req.params.id, req.body);
+    const updates = { ...req.body };
+    if (updates.external_url !== undefined) {
+      const urlCheck = normalizeOptionalHttpUrl(updates.external_url);
+      if (!urlCheck.valid) {
+        res.status(400).json({ error: urlCheck.error });
+        return;
+      }
+      updates.external_url = urlCheck.url;
+    }
+    const item = await MarketingService.updateMarketingItem(req.params.id, updates);
     if (!item) {
       res.status(404).json({ error: 'Marketing item not found.' });
       return;

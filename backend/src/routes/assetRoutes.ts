@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { AssetService } from '../services/assetService.js';
 import { authMiddleware, AuthenticatedRequest } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { normalizeOptionalHttpUrl } from '../utils/safeUrl.js';
 
 export const assetRouter = Router();
 
@@ -61,6 +62,12 @@ assetRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequ
       return;
     }
 
+    const previewCheck = normalizeOptionalHttpUrl(preview_url);
+    if (!previewCheck.valid) {
+      res.status(400).json({ error: previewCheck.error });
+      return;
+    }
+
     const id = `ast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const asset = await AssetService.createAsset({
       id,
@@ -74,7 +81,7 @@ assetRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequ
       status: status || 'Proposed',
       pipeline_stage: pipeline_stage || null,
       tags_json: tags_json || null,
-      preview_url: preview_url || null,
+      preview_url: previewCheck.url,
       file_path: file_path || null,
       file_size: file_size || 0,
       technical_meta_json: technical_meta_json || null,
@@ -90,7 +97,16 @@ assetRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequ
 // Update asset
 assetRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const asset = await AssetService.updateAsset(req.params.id, req.body);
+    const updates = { ...req.body };
+    if (updates.preview_url !== undefined) {
+      const previewCheck = normalizeOptionalHttpUrl(updates.preview_url);
+      if (!previewCheck.valid) {
+        res.status(400).json({ error: previewCheck.error });
+        return;
+      }
+      updates.preview_url = previewCheck.url;
+    }
+    const asset = await AssetService.updateAsset(req.params.id, updates);
     if (!asset) {
       res.status(404).json({ error: 'Asset not found.' });
       return;

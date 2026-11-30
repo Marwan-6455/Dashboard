@@ -5,6 +5,7 @@ import { EvidenceModal } from '../components/EvidenceModal.js';
 import { apiRequest } from '../api/client.js';
 import { useToast } from '../context/ToastContext.js';
 import { useAuth } from '../context/AuthContext.js';
+import { parseHttpUrl } from '../utils/safeUrl.js';
 
 interface EvidencePageProps {
   onNavigateToTask: (taskId: string) => void;
@@ -300,15 +301,24 @@ export const EvidencePage: React.FC<EvidencePageProps> = ({ onNavigateToTask, ta
                         <Download size={14} /> Download / View
                       </a>
                     ) : item.external_url ? (
-                      <a
-                        href={item.external_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-secondary btn-sm"
-                        style={{ flex: 1 }}
-                      >
-                        <ExternalLink size={14} /> Open Link
-                      </a>
+                      (() => {
+                        const safeUrl = parseHttpUrl(item.external_url);
+                        return safeUrl ? (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-secondary btn-sm"
+                            style={{ flex: 1 }}
+                          >
+                            <ExternalLink size={14} /> Open Link
+                          </a>
+                        ) : (
+                          <span style={{ flex: 1, fontSize: '12px', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                            {item.external_url}
+                          </span>
+                        );
+                      })()
                     ) : null}
 
                     <button

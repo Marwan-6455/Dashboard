@@ -11,6 +11,7 @@ import {
 } from '../services/evidenceService.js';
 import { EvidenceType } from '../types/index.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { normalizeOptionalHttpUrl } from '../utils/safeUrl.js';
 
 export const evidenceRouter = Router();
 
@@ -88,6 +89,17 @@ evidenceRouter.post('/upload', uploadMiddleware.single('file'), asyncHandler(asy
       return;
     }
 
+    const urlCheck = normalizeOptionalHttpUrl(externalUrl);
+    if (!urlCheck.valid) {
+      if (file?.path && fs.existsSync(file.path)) {
+        try {
+          fs.unlinkSync(file.path);
+        } catch {}
+      }
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+
     if (file) {
       const ext = path.extname(file.originalname).toLowerCase();
       let detectedType: EvidenceType = 'document';
@@ -109,7 +121,7 @@ evidenceRouter.post('/upload', uploadMiddleware.single('file'), asyncHandler(asy
           fileSize: file.size,
           evidenceType: (evidenceType as EvidenceType) || detectedType,
           description: description.trim(),
-          externalUrl: externalUrl || null,
+          externalUrl: urlCheck.url,
           relatedChangesetId: relatedChangesetId || null
         },
         req.user!.id,
@@ -117,7 +129,7 @@ evidenceRouter.post('/upload', uploadMiddleware.single('file'), asyncHandler(asy
       );
 
       res.status(201).json({ evidence: item });
-    } else if (externalUrl) {
+    } else if (urlCheck.url) {
       // Artifact link
       const item = await createEvidence(
         {
@@ -129,7 +141,7 @@ evidenceRouter.post('/upload', uploadMiddleware.single('file'), asyncHandler(asy
           fileSize: 0,
           evidenceType: 'external_link',
           description: description.trim(),
-          externalUrl: externalUrl.trim(),
+          externalUrl: urlCheck.url,
           relatedChangesetId: relatedChangesetId || null
         },
         req.user!.id,

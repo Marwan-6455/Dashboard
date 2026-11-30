@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { parseHttpUrl } from '../utils/safeUrl.js';
 import {
   Megaphone,
   Calendar,
@@ -481,23 +482,30 @@ export const MarketingPage: React.FC = () => {
                         <span>{formatDateDisplay(item.scheduled_date)}</span>
                       </div>
 
-                      {item.external_url && (
-                        <a
-                          href={item.external_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{
-                            fontSize: '11px',
-                            color: 'var(--status-progress)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            textDecoration: 'none'
-                          }}
-                        >
-                          <ExternalLink size={12} /> Publication Link
-                        </a>
-                      )}
+                      {item.external_url && (() => {
+                        const safeUrl = parseHttpUrl(item.external_url);
+                        return safeUrl ? (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              fontSize: '11px',
+                              color: 'var(--status-progress)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              textDecoration: 'none'
+                            }}
+                          >
+                            <ExternalLink size={12} /> Publication Link
+                          </a>
+                        ) : (
+                          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {item.external_url}
+                          </span>
+                        );
+                      })()}
 
                       {/* Footer Actions */}
                       <div className="deliverable-footer">
@@ -610,17 +618,24 @@ export const MarketingPage: React.FC = () => {
                   <td>{getStatusBadge(item.status)}</td>
                   <td style={{ textAlign: 'right' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px' }}>
-                      {item.external_url && (
-                        <a
-                          href={item.external_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn btn-secondary btn-sm"
-                          title="Open Live Post"
-                        >
-                          <ExternalLink size={13} />
-                        </a>
-                      )}
+                      {item.external_url && (() => {
+                        const safeUrl = parseHttpUrl(item.external_url);
+                        return safeUrl ? (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-secondary btn-sm"
+                            title="Open Live Post"
+                          >
+                            <ExternalLink size={13} />
+                          </a>
+                        ) : (
+                          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {item.external_url}
+                          </span>
+                        );
+                      })()}
                       <select
                         value={item.status}
                         onChange={e => handleStatusChange(item.id, e.target.value as MarketingStatus)}

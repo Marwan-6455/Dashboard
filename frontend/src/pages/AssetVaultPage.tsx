@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { parseHttpUrl } from '../utils/safeUrl.js';
 import {
   Box,
   Music,
@@ -235,9 +236,9 @@ export const AssetVaultPage: React.FC = () => {
                     borderBottom: '1px solid var(--border-subtle)'
                   }}
                 >
-                  {asset.preview_url ? (
+                  {parseHttpUrl(asset.preview_url) ? (
                     <img
-                      src={asset.preview_url}
+                      src={parseHttpUrl(asset.preview_url)!}
                       alt={asset.name}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                     />
@@ -317,10 +318,10 @@ export const AssetVaultPage: React.FC = () => {
               </button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              {selectedAsset.preview_url && (
+              {parseHttpUrl(selectedAsset.preview_url) && (
                 <div style={{ borderRadius: 'var(--radius-sm)', overflow: 'hidden', height: '200px', backgroundColor: '#000' }}>
                   <img
-                    src={selectedAsset.preview_url}
+                    src={parseHttpUrl(selectedAsset.preview_url)!}
                     alt={selectedAsset.name}
                     style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                   />

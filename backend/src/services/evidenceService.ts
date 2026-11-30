@@ -8,6 +8,7 @@ import { asDb } from '../db/sqliteDb.js';
 import { Evidence, EvidenceType } from '../types/index.js';
 import { buildActivityStatement } from './activityService.js';
 import { TaskAuthService, assertActiveMember } from './taskAuthService.js';
+import { normalizeOptionalHttpUrl } from '../utils/safeUrl.js';
 
 interface ScopedFilters {
   taskId?: string;
@@ -107,6 +108,12 @@ export async function createEvidence(
 
   assertActiveMember(await TaskAuthService.getPermissions(uploaderId, workspaceId, db));
 
+  const urlCheck = normalizeOptionalHttpUrl(data.externalUrl);
+  if (!urlCheck.valid) {
+    throw httpError(400, urlCheck.error);
+  }
+  const normalizedExternalUrl = urlCheck.url;
+
   if (data.taskId) {
     const task = await db.get<{ id: string; workspace_id: string | null }>(
       'SELECT id, workspace_id FROM tasks WHERE id = ?',
@@ -145,7 +152,7 @@ export async function createEvidence(
         data.fileSize,
         data.evidenceType,
         data.description,
-        data.externalUrl || null,
+        normalizedExternalUrl,
         data.relatedChangesetId || null,
         now
       ]
@@ -179,7 +186,7 @@ export async function createEvidence(
     file_size: data.fileSize,
     evidence_type: data.evidenceType,
     description: data.description,
-    external_url: data.externalUrl || null,
+    external_url: normalizedExternalUrl,
     related_changeset_id: data.relatedChangesetId || null,
     created_at: now
   };

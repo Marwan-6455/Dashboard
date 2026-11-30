@@ -6,6 +6,7 @@ import { getChangesets, getUVCSProvider, recordChangeset } from '../services/uvc
 import { createTestReport } from '../services/testReportService.js';
 import { recordActivity } from '../services/activityService.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { normalizeOptionalHttpUrl } from '../utils/safeUrl.js';
 
 export const integrationRouter = Router();
 
@@ -48,6 +49,12 @@ integrationRouter.post('/uvcs/changesets', authMiddleware, asyncHandler(async (r
     return;
   }
 
+  const linkCheck = normalizeOptionalHttpUrl(externalLink);
+  if (!linkCheck.valid) {
+    res.status(400).json({ error: linkCheck.error });
+    return;
+  }
+
   const cs = await recordChangeset(
     {
       changesetId,
@@ -56,7 +63,7 @@ integrationRouter.post('/uvcs/changesets', authMiddleware, asyncHandler(async (r
       comment,
       author,
       affectedFiles,
-      externalLink,
+      externalLink: linkCheck.url,
       taskId
     },
     req.user!.id

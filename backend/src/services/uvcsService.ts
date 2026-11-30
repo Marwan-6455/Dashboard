@@ -6,6 +6,7 @@ import { asDb } from '../db/sqliteDb.js';
 import { ManualUVCSProvider } from '../integrations/ManualUVCSProvider.js';
 import { UVCSChangeset } from '../types/index.js';
 import { buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
+import { normalizeOptionalHttpUrl } from '../utils/safeUrl.js';
 
 const uvcsProvider = new ManualUVCSProvider();
 
@@ -29,6 +30,12 @@ export async function recordChangeset(
   dbInput: Db | DatabaseSync = getDb()
 ): Promise<UVCSChangeset> {
   const db = asDb(dbInput);
+  const linkCheck = normalizeOptionalHttpUrl(data.externalLink);
+  if (!linkCheck.valid) {
+    const err = new Error(linkCheck.error) as Error & { statusCode: number };
+    err.statusCode = 400;
+    throw err;
+  }
   const repoId = data.repositoryId || 'Terminal6-Main@cindermarch';
   const cleanCsId = data.changesetId.trim();
   const now = new Date().toISOString();
@@ -66,7 +73,7 @@ export async function recordChangeset(
       data.author.trim(),
       timestamp,
       affectedFilesJson,
-      data.externalLink || null,
+      linkCheck.url,
       userId,
       now,
       repoId,
