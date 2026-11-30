@@ -1,7 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { BuildResult, ReportSource, ReportVerificationState, TestReport, TestResult } from '../types/index.js';
-import { recordActivity } from './activityService.js';
+import { buildActivityStatement } from './activityService.js';
 
 export async function createTestReport(
   data: {
@@ -23,8 +26,9 @@ export async function createTestReport(
     endTime?: string;
   },
   creatorId?: string | null,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<TestReport> {
+  const db = asDb(dbInput);
   const id = `rpt_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
   const repoId = data.repositoryId || 'Terminal6-Main@cindermarch';
@@ -37,54 +41,57 @@ export async function createTestReport(
   const skippedCount = data.skippedCount || 0;
   const buildResult = data.buildResult || 'Success';
 
-  const stmt = db.prepare(`
-    INSERT INTO test_reports (
-      id, task_id, repository_id, revision, unity_version, test_suite,
-      result, passed_count, failed_count, skipped_count, build_result,
-      runner_identity, log_artifact_id, source, verification_state,
-      start_time, end_time, created_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  stmt.run(
-    id,
-    data.taskId || null,
-    repoId,
-    data.revision,
-    data.unityVersion,
-    data.testSuite,
-    data.result,
-    passedCount,
-    failedCount,
-    skippedCount,
-    buildResult,
-    data.runnerIdentity,
-    data.logArtifactId || null,
-    source,
-    verificationState,
-    startTime,
-    endTime,
-    creatorId || null,
-    now
-  );
-
-  await recordActivity(
-    creatorId || null,
-    'test_report_submitted',
-    data.taskId || null,
-    null,
-    data.result,
-    source === 'manual' ? 'application' : 'unity_test_runner',
-    {
+  const activityStmt = buildActivityStatement({
+    actorId: creatorId || null,
+    action: 'test_report_submitted',
+    relatedTaskId: data.taskId || null,
+    previousValue: null,
+    newValue: data.result,
+    source: source === 'manual' ? 'application' : 'unity_test_runner',
+    metadata: {
       reportId: id,
       revision: data.revision,
       testSuite: data.testSuite,
       passedCount,
       failedCount,
       verificationState
+    }
+  });
+
+  await db.batch([
+    {
+      sql: `
+        INSERT INTO test_reports (
+          id, task_id, repository_id, revision, unity_version, test_suite,
+          result, passed_count, failed_count, skipped_count, build_result,
+          runner_identity, log_artifact_id, source, verification_state,
+          start_time, end_time, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      params: [
+        id,
+        data.taskId || null,
+        repoId,
+        data.revision,
+        data.unityVersion,
+        data.testSuite,
+        data.result,
+        passedCount,
+        failedCount,
+        skippedCount,
+        buildResult,
+        data.runnerIdentity,
+        data.logArtifactId || null,
+        source,
+        verificationState,
+        startTime,
+        endTime,
+        creatorId || null,
+        now
+      ]
     },
-    db
-  );
+    activityStmt
+  ]);
 
   return {
     id,
@@ -109,15 +116,16 @@ export async function createTestReport(
   };
 }
 
-export function getTestReports(
+export async function getTestReports(
   filters: {
     taskId?: string;
     revision?: string;
     result?: string;
     source?: string;
   } = {},
-  db = getDb()
-): any[] {
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any[]> {
+  const db = asDb(dbInput);
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -140,7 +148,7 @@ export function getTestReports(
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const stmt = db.prepare(`
+  return await db.all(`
     SELECT 
       r.*,
       u.display_name as creator_name,
@@ -150,13 +158,12 @@ export function getTestReports(
     LEFT JOIN tasks t ON r.task_id = t.id
     ${whereClause}
     ORDER BY r.created_at DESC
-  `);
-
-  return stmt.all(...params);
+  `, params);
 }
 
-export function getTestReportById(id: string, db = getDb()): any {
-  const stmt = db.prepare(`
+export async function getTestReportById(id: string, dbInput: Db | DatabaseSync = getDb()): Promise<any> {
+  const db = asDb(dbInput);
+  return await db.get(`
     SELECT 
       r.*,
       u.display_name as creator_name,
@@ -168,6 +175,5 @@ export function getTestReportById(id: string, db = getDb()): any {
     LEFT JOIN tasks t ON r.task_id = t.id
     LEFT JOIN evidence e ON r.log_artifact_id = e.id
     WHERE r.id = ?
-  `);
-  return stmt.get(id);
+  `, [id]);
 }
