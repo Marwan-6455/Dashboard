@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { getDb } from '../db/connection.js';
 import { Evidence, EvidenceType } from '../types/index.js';
 import { recordActivity } from './activityService.js';
-import { TaskAuthService } from './taskAuthService.js';
+import { TaskAuthService, assertActiveMember } from './taskAuthService.js';
 
 interface ScopedFilters {
   taskId?: string;
@@ -91,6 +91,8 @@ export async function createEvidence(
   const workspaceId = typeof workspaceIdOrDb === 'string' ? workspaceIdOrDb : 'ws_cindermarch';
   const db = typeof workspaceIdOrDb === 'string' ? dbArg || getDb() : workspaceIdOrDb;
 
+  assertActiveMember(await TaskAuthService.getPermissions(uploaderId, workspaceId, db));
+
   if (data.taskId) {
     const task = db.prepare('SELECT id, workspace_id FROM tasks WHERE id = ?').get(data.taskId) as
       | { id: string; workspace_id: string | null }
@@ -168,6 +170,9 @@ export async function getEvidence(filters: ScopedFilters, db = getDb()): Promise
   }
 
   const perms = await TaskAuthService.getPermissions(filters.userId, filters.workspaceId, db);
+  // The isActiveWorkspaceMember guard above already returned [] for inactive callers;
+  // this keeps the explicit active-member check next to the permission it depends on.
+  assertActiveMember(perms);
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -244,6 +249,7 @@ export async function getAuthorizedEvidenceById(
   }
 
   const perms = await TaskAuthService.getPermissions(userId, workspaceId, db);
+  assertActiveMember(perms);
   if (!(await canViewEvidence(evidence, userId, workspaceId, perms, db))) {
     throw httpError(403, 'Access denied: You do not have permission to access this evidence.');
   }
@@ -257,15 +263,17 @@ export async function deleteEvidence(id: string, actorId: string, workspaceId: s
     throw httpError(404, `Evidence ${id} not found.`);
   }
 
+  const perms = await TaskAuthService.getPermissions(actorId, workspaceId, db);
+  assertActiveMember(perms);
+
   const belongsToWorkspace = evidence.task_id
     ? taskBelongsToWorkspace(evidence, workspaceId)
     : await isWorkspaceMember(evidence.uploader_id, workspaceId, db);
 
-  if (!belongsToWorkspace || !(await isActiveWorkspaceMember(actorId, workspaceId, db))) {
+  if (!belongsToWorkspace) {
     throw httpError(403, 'Access denied: Evidence belongs to a different workspace.');
   }
 
-  const perms = await TaskAuthService.getPermissions(actorId, workspaceId, db);
   const isUploader = evidence.uploader_id === actorId;
   const managesTaskTeam = Boolean(
     perms.isTeamManager &&

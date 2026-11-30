@@ -23,6 +23,17 @@ describe('Completion Gates & Verification Logic', () => {
         ('usr_joe', 'joe', 'Joe', 'joe@cindermarch.internal', 'hash', '["developer"]', ?, ?)
     `).run(now, now, now, now, now, now);
 
+    // Workspace + active membership so task permissions resolve for usr_lead
+    db.prepare(`
+      INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+      VALUES ('ws_cindermarch', 'Cindermarch', 'cindermarch', 'usr_lead', 'usr_lead', ?, ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, status, joined_at, is_suspended)
+      VALUES ('wm_lead', 'ws_cindermarch', 'usr_lead', 'admin', 'active', ?, 0)
+    `).run(now);
+
     // Seed project
     db.prepare(`
       INSERT INTO projects (id, name, description, repository_id, created_at)

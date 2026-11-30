@@ -285,6 +285,11 @@ taskRouter.post('/:id/extend-deadline', asyncHandler(async (req: AuthenticatedRe
   }
 
   const perms = await TaskAuthService.getPermissions(req.user!.id, existing.workspace_id || 'ws_cindermarch');
+  if (!perms.isActiveMember) {
+    res.status(403).json({ error: 'Access denied: You are not an active member of this workspace.' });
+    return;
+  }
+
   if (perms.isDeveloper) {
     res.status(403).json({ error: 'Access denied: Developers cannot directly change task deadlines. Please submit an extension request.' });
     return;

@@ -107,6 +107,8 @@ export function seedDatabase(db = getDb()): void {
   `).run(noPassword, now, now);
 
   {
+    // users.roles and workspace_members.role must agree on the privilege tier:
+    // usr_lead is the studio admin / Engine Lead, Yehia and Joe are developers.
     const restoredUsers = [
       {
         id: 'usr_lead',
@@ -114,6 +116,7 @@ export function seedDatabase(db = getDb()): void {
         displayName: 'Marwan Hossam',
         email: 'lead@example.test',
         roles: '["developer", "reviewer", "admin"]',
+        memberRole: 'admin',
         avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=128&q=80'
       },
       {
@@ -122,6 +125,7 @@ export function seedDatabase(db = getDb()): void {
         displayName: 'Yehia',
         email: 'yehia@example.test',
         roles: '["developer", "reviewer"]',
+        memberRole: 'developer',
         avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=128&q=80'
       },
       {
@@ -130,6 +134,7 @@ export function seedDatabase(db = getDb()): void {
         displayName: 'Joe',
         email: 'joe@example.test',
         roles: '["developer"]',
+        memberRole: 'developer',
         avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=128&q=80'
       }
     ];
@@ -148,13 +153,13 @@ export function seedDatabase(db = getDb()): void {
 
     const upsertMember = db.prepare(`
       INSERT INTO workspace_members (id, workspace_id, user_id, role, joined_at)
-      VALUES (?, 'ws_cindermarch', ?, 'developer', ?)
+      VALUES (?, 'ws_cindermarch', ?, ?, ?)
       ON CONFLICT(workspace_id, user_id) DO NOTHING
     `);
 
     for (const u of restoredUsers) {
       upsertUser.run(u.id, u.username, u.displayName, u.email, noPassword, u.roles, u.avatarUrl, now, now);
-      upsertMember.run(`wm_${u.username}`, u.id, now);
+      upsertMember.run(`wm_${u.username}`, u.id, u.memberRole, now);
     }
   }
 

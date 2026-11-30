@@ -5,7 +5,7 @@ import { evaluateCompletionGates } from './gateService.js';
 import { recordActivity } from './activityService.js';
 import { createNotification } from './notificationService.js';
 import { scheduleTaskReminders, cancelTaskReminders } from './reminderScheduler.js';
-import { TaskAuthService } from './taskAuthService.js';
+import { TaskAuthService, assertActiveMember } from './taskAuthService.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
 export function generateTaskId(
@@ -545,6 +545,7 @@ export async function updateTaskStatus(
 
   // Developer assignment verification: developers can only change status of tasks assigned to them (or tasks they review)
   const perms = await TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
+  assertActiveMember(perms);
   if (perms.isDeveloper && existing.owner_id !== actorId && existing.reviewer_id !== actorId) {
     const err: any = new Error('Access denied: You are only permitted to update the status of tasks assigned to you.');
     err.statusCode = 403;
@@ -608,6 +609,7 @@ export async function addAcceptanceCriterion(taskId: string, title: string, acto
     const existing = await getTaskById(taskId, db);
     if (existing) {
       const perms = await TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
+      assertActiveMember(perms);
       if (perms.isDeveloper) {
         const err: any = new Error('Access denied: Developers are not permitted to edit task definitions or acceptance criteria.');
         err.statusCode = 403;

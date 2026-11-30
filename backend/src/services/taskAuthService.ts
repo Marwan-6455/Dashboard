@@ -5,6 +5,7 @@ import { asDb } from '../db/sqliteDb.js';
 
 export interface TaskPermissions {
   userId: string;
+  isActiveMember: boolean;
   isApexOwner: boolean;
   isSuperAdmin: boolean;
   isTeamManager: boolean;
@@ -14,9 +15,39 @@ export interface TaskPermissions {
   managedProjectIds: string[];
 }
 
+const INACTIVE_MEMBER_MESSAGE = 'Access denied: You are not an active member of this workspace.';
+
+function inactivePermissions(userId: string): TaskPermissions {
+  return {
+    userId,
+    isActiveMember: false,
+    isApexOwner: false,
+    isSuperAdmin: false,
+    isTeamManager: false,
+    isDeveloper: false,
+    canManageAll: false,
+    managedTeamIds: [],
+    managedProjectIds: []
+  };
+}
+
+/**
+ * Guard for every code path that relies on task permissions: an inactive
+ * membership (missing, pending_approval, rejected, suspended or is_suspended = 1)
+ * carries no privilege at all, not even the developer tier.
+ */
+export function assertActiveMember(perms: TaskPermissions): void {
+  if (!perms.isActiveMember) {
+    const err: any = new Error(INACTIVE_MEMBER_MESSAGE);
+    err.statusCode = 403;
+    throw err;
+  }
+}
+
 export class TaskAuthService {
   /**
-   * Resolve authoritative task permissions for a user in a workspace
+   * Resolve authoritative task permissions for a user in a workspace.
+   * Privilege tier comes from the workspace_members row only; users.roles is not consulted.
    */
   static async getPermissions(
     userId: string,
@@ -30,20 +61,18 @@ export class TaskAuthService {
       WHERE workspace_id = ? AND user_id = ?
     `, [workspaceId, userId]);
 
-    const userRow = await db.get<{ roles: string }>('SELECT roles FROM users WHERE id = ?', [userId]);
-    let roles: string[] = [];
-    if (userRow?.roles) {
-      try {
-        roles = JSON.parse(userRow.roles);
-      } catch {}
+    // An inactive membership denies everything, including the workspace's primary owner.
+    if (!member || member.status !== 'active' || member.is_suspended !== 0) {
+      return inactivePermissions(userId);
     }
 
     const wsRow = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [workspaceId]);
     const isPrimaryOwner = wsRow?.primary_owner_id === userId || wsRow?.owner_id === userId;
 
-    const isApexOwner = isPrimaryOwner || member?.role === 'owner' || roles.includes('owner');
-    const isSuperAdmin = !isApexOwner && (member?.role === 'super_admin' || member?.role === 'admin' || roles.includes('super_admin') || roles.includes('admin'));
-    const isTeamManager = !isApexOwner && !isSuperAdmin && (member?.role === 'team_manager' || roles.includes('team_manager'));
+    const memberRole = member.role;
+    const isApexOwner = isPrimaryOwner || memberRole === 'owner';
+    const isSuperAdmin = !isApexOwner && (memberRole === 'super_admin' || memberRole === 'admin');
+    const isTeamManager = !isApexOwner && !isSuperAdmin && memberRole === 'team_manager';
     const isDeveloper = !isApexOwner && !isSuperAdmin && !isTeamManager;
 
     const canManageAll = isApexOwner || isSuperAdmin;
@@ -96,6 +125,7 @@ export class TaskAuthService {
 
     return {
       userId,
+      isActiveMember: true,
       isApexOwner,
       isSuperAdmin,
       isTeamManager,
@@ -116,6 +146,10 @@ export class TaskAuthService {
   ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = taskData.workspaceId || 'ws_cindermarch';
     const perms = await this.getPermissions(actorId, wsId, db);
+
+    if (!perms.isActiveMember) {
+      return { allowed: false, statusCode: 403, error: INACTIVE_MEMBER_MESSAGE };
+    }
 
     if (perms.isDeveloper) {
       return {
@@ -169,6 +203,10 @@ export class TaskAuthService {
   ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = existingTask.workspace_id || 'ws_cindermarch';
     const perms = await this.getPermissions(actorId, wsId, db);
+
+    if (!perms.isActiveMember) {
+      return { allowed: false, statusCode: 403, error: INACTIVE_MEMBER_MESSAGE };
+    }
 
     const protectedDefinitionFields = [
       'title',
@@ -276,6 +314,10 @@ export class TaskAuthService {
   ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = existingTask.workspace_id || 'ws_cindermarch';
     const perms = await this.getPermissions(actorId, wsId, db);
+
+    if (!perms.isActiveMember) {
+      return { allowed: false, statusCode: 403, error: INACTIVE_MEMBER_MESSAGE };
+    }
 
     if (perms.isDeveloper) {
       return {

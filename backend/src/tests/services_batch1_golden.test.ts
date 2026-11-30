@@ -1118,6 +1118,7 @@ describe('Batch 1 services golden characterization', () => {
       expect(permsByUser).toEqual({
         usr_owner: {
           userId: 'usr_owner',
+          isActiveMember: true,
           isApexOwner: true,
           isSuperAdmin: false,
           isTeamManager: false,
@@ -1128,6 +1129,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_super: {
           userId: 'usr_super',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: true,
           isTeamManager: false,
@@ -1138,6 +1140,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_admin: {
           userId: 'usr_admin',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: true,
           isTeamManager: false,
@@ -1148,6 +1151,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_mgr: {
           userId: 'usr_mgr',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: true,
@@ -1158,6 +1162,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_dev: {
           userId: 'usr_dev',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
@@ -1168,6 +1173,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_rev: {
           userId: 'usr_rev',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
@@ -1178,6 +1184,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_member: {
           userId: 'usr_member',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
@@ -1188,6 +1195,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_designer: {
           userId: 'usr_designer',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
@@ -1198,6 +1206,7 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_qa: {
           userId: 'usr_qa',
+          isActiveMember: true,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
@@ -1208,30 +1217,33 @@ describe('Batch 1 services golden characterization', () => {
         },
         usr_suspended: {
           userId: 'usr_suspended',
+          isActiveMember: false,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
-          isDeveloper: true,
+          isDeveloper: false,
           canManageAll: false,
           managedTeamIds: [],
           managedProjectIds: [],
         },
         usr_nonmember: {
           userId: 'usr_nonmember',
+          isActiveMember: false,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
-          isDeveloper: true,
+          isDeveloper: false,
           canManageAll: false,
           managedTeamIds: [],
           managedProjectIds: [],
         },
         usr_missing: {
           userId: 'usr_missing',
+          isActiveMember: false,
           isApexOwner: false,
           isSuperAdmin: false,
           isTeamManager: false,
-          isDeveloper: true,
+          isDeveloper: false,
           canManageAll: false,
           managedTeamIds: [],
           managedProjectIds: [],
