@@ -1,7 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
-import type { DbBatchStatement } from '../db/db.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { ActivityEvent, ActivitySource } from '../types/index.js';
 
 export interface ActivityParams {
@@ -54,16 +55,16 @@ export function buildGuardedActivityStatement(
   };
 }
 
-export function recordActivity(
+export async function recordActivity(
   actorIdOrOptions: string | null | ActivityParams,
-  actionOrDb?: string | DatabaseSync,
+  actionOrDb?: string | Db | DatabaseSync,
   relatedTaskId?: string | null,
   previousValue: string | null = null,
   newValue: string | null = null,
   source: ActivitySource = 'application',
   metadata: Record<string, any> | null = null,
-  dbPassed?: DatabaseSync
-): ActivityEvent {
+  dbPassed?: Db | DatabaseSync
+): Promise<ActivityEvent> {
   let actorId: string | null = null;
   let action = '';
   let taskId: string | null = null;
@@ -71,7 +72,7 @@ export function recordActivity(
   let newVal: string | null = null;
   let src: ActivitySource = 'application';
   let meta: Record<string, any> | null = null;
-  let db: DatabaseSync;
+  let db: Db;
 
   if (typeof actorIdOrOptions === 'object' && actorIdOrOptions !== null) {
     actorId = actorIdOrOptions.actorId || null;
@@ -81,7 +82,7 @@ export function recordActivity(
     newVal = actorIdOrOptions.newValue || null;
     src = actorIdOrOptions.source || 'application';
     meta = actorIdOrOptions.metadata || null;
-    db = (actionOrDb as DatabaseSync) || getDb();
+    db = asDb((actionOrDb as Db | DatabaseSync) || getDb());
   } else {
     actorId = actorIdOrOptions;
     action = (actionOrDb as string) || '';
@@ -90,7 +91,7 @@ export function recordActivity(
     newVal = newValue;
     src = source;
     meta = metadata;
-    db = dbPassed || getDb();
+    db = asDb(dbPassed || getDb());
   }
 
   const built = buildActivityStatement({
@@ -103,8 +104,7 @@ export function recordActivity(
     metadata: meta
   });
 
-  const stmt = db.prepare(built.sql);
-  stmt.run(...((built.params ?? []) as SQLInputValue[]));
+  await db.run(built.sql, built.params);
 
   const [eventId, , , , , , , metadataJson, now] = built.params as [
     string,
@@ -131,13 +131,14 @@ export function recordActivity(
   };
 }
 
-export function getActivities(options: {
+export async function getActivities(options: {
   taskId?: string;
   actorId?: string;
   source?: string;
   limit?: number;
   offset?: number;
-} = {}, db = getDb()): { activities: any[]; total: number } {
+} = {}, dbInput: Db | DatabaseSync = getDb()): Promise<{ activities: any[]; total: number }> {
+  const db = asDb(dbInput);
   const limit = options.limit || 50;
   const offset = options.offset || 0;
 
@@ -159,10 +160,12 @@ export function getActivities(options: {
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const countStmt = db.prepare(`SELECT COUNT(*) as count FROM activity_events a ${whereClause}`);
-  const countRes = countStmt.get(...params) as { count: number };
+  const countRes = (await db.get<{ count: number }>(
+    `SELECT COUNT(*) as count FROM activity_events a ${whereClause}`,
+    params
+  )) ?? { count: 0 };
 
-  const queryStmt = db.prepare(`
+  const rows = await db.all(`
     SELECT a.*, u.display_name as actor_name, u.username as actor_username, t.title as task_title
     FROM activity_events a
     LEFT JOIN users u ON a.actor_id = u.id
@@ -170,9 +173,7 @@ export function getActivities(options: {
     ${whereClause}
     ORDER BY a.created_at DESC
     LIMIT ? OFFSET ?
-  `);
-
-  const rows = queryStmt.all(...params, limit, offset);
+  `, [...params, limit, offset]);
 
   return {
     activities: rows,
