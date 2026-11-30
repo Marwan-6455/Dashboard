@@ -1,9 +1,11 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { NotificationItem } from '../types/index.js';
 
-export function createNotification(
+export async function createNotification(
   userIdOrOptions: string | {
     userId: string;
     type: NotificationItem['type'];
@@ -11,18 +13,18 @@ export function createNotification(
     message: string;
     relatedTaskId?: string | null;
   },
-  typeOrDb?: NotificationItem['type'] | DatabaseSync,
+  typeOrDb?: NotificationItem['type'] | Db | DatabaseSync,
   title?: string,
   message?: string,
   relatedTaskId: string | null = null,
-  dbPassed?: DatabaseSync
-): NotificationItem {
+  dbPassed?: Db | DatabaseSync
+): Promise<NotificationItem> {
   let userId = '';
   let type: NotificationItem['type'] = 'overdue_warning';
   let notifTitle = '';
   let notifMessage = '';
   let taskId: string | null = null;
-  let db: DatabaseSync;
+  let db: Db;
 
   if (typeof userIdOrOptions === 'object' && userIdOrOptions !== null) {
     userId = userIdOrOptions.userId;
@@ -30,25 +32,23 @@ export function createNotification(
     notifTitle = userIdOrOptions.title;
     notifMessage = userIdOrOptions.message;
     taskId = userIdOrOptions.relatedTaskId || null;
-    db = (typeOrDb as DatabaseSync) || getDb();
+    db = asDb((typeOrDb as Db | DatabaseSync) || getDb());
   } else {
     userId = userIdOrOptions;
     type = typeOrDb as NotificationItem['type'];
     notifTitle = title || '';
     notifMessage = message || '';
     taskId = relatedTaskId || null;
-    db = dbPassed || getDb();
+    db = asDb(dbPassed || getDb());
   }
 
   const id = `notif_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
 
-  const stmt = db.prepare(`
+  await db.run(`
     INSERT INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at)
     VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-  `);
-
-  stmt.run(id, userId, type, notifTitle, notifMessage, taskId, now);
+  `, [id, userId, type, notifTitle, notifMessage, taskId, now]);
 
   return {
     id,
@@ -62,34 +62,53 @@ export function createNotification(
   };
 }
 
-export function getUserNotifications(
+export async function getUserNotifications(
   userId: string,
   unreadOnly = false,
   limit = 30,
-  db = getDb()
-): NotificationItem[] {
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<NotificationItem[]> {
+  const db = asDb(dbInput);
   const query = unreadOnly
     ? 'SELECT * FROM notifications WHERE user_id = ? AND is_read = 0 ORDER BY created_at DESC LIMIT ?'
     : 'SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?';
 
-  const stmt = db.prepare(query);
-  return (stmt.all(userId, limit) as unknown) as NotificationItem[];
+  return await db.all<NotificationItem>(query, [userId, limit]);
 }
 
-export function getUnreadNotificationCount(userId: string, db = getDb()): number {
-  const stmt = db.prepare('SELECT COUNT(*) as count FROM notifications WHERE user_id = ? AND is_read = 0');
-  const result = stmt.get(userId) as { count: number } | undefined;
+export async function getUnreadNotificationCount(
+  userId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<number> {
+  const db = asDb(dbInput);
+  const result = await db.get<{ count: number }>(
+    'SELECT COUNT(*) as count FROM notifications WHERE user_id = ? AND is_read = 0',
+    [userId]
+  );
   return result?.count || 0;
 }
 
-export function markNotificationAsRead(notificationId: string, userId: string, db = getDb()): boolean {
-  const stmt = db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?');
-  const result = stmt.run(notificationId, userId);
+export async function markNotificationAsRead(
+  notificationId: string,
+  userId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<boolean> {
+  const db = asDb(dbInput);
+  const result = await db.run(
+    'UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?',
+    [notificationId, userId]
+  );
   return Number(result.changes || 0) > 0;
 }
 
-export function markAllNotificationsAsRead(userId: string, db = getDb()): number {
-  const stmt = db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0');
-  const result = stmt.run(userId);
+export async function markAllNotificationsAsRead(
+  userId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<number> {
+  const db = asDb(dbInput);
+  const result = await db.run(
+    'UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0',
+    [userId]
+  );
   return Number(result.changes || 0);
 }
