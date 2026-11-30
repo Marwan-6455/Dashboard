@@ -98,15 +98,18 @@ assetRouter.post('/', authMiddleware, asyncHandler(async (req: AuthenticatedRequ
 assetRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const updates = { ...req.body };
-    if (updates.preview_url !== undefined) {
+    const hasPreviewUrl = Object.prototype.hasOwnProperty.call(req.body, 'preview_url');
+    let clearPreviewUrl = false;
+    if (hasPreviewUrl) {
       const previewCheck = normalizeOptionalHttpUrl(updates.preview_url);
       if (!previewCheck.valid) {
         res.status(400).json({ error: previewCheck.error });
         return;
       }
       updates.preview_url = previewCheck.url;
+      clearPreviewUrl = previewCheck.url === null;
     }
-    const asset = await AssetService.updateAsset(req.params.id, updates);
+    const asset = await AssetService.updateAsset(req.params.id, updates, { clearPreviewUrl });
     if (!asset) {
       res.status(404).json({ error: 'Asset not found.' });
       return;

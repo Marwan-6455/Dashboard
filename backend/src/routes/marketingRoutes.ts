@@ -76,15 +76,18 @@ marketingRouter.post('/', authMiddleware, asyncHandler(async (req: Authenticated
 marketingRouter.patch('/:id', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   try {
     const updates = { ...req.body };
-    if (updates.external_url !== undefined) {
+    const hasExternalUrl = Object.prototype.hasOwnProperty.call(req.body, 'external_url');
+    let clearExternalUrl = false;
+    if (hasExternalUrl) {
       const urlCheck = normalizeOptionalHttpUrl(updates.external_url);
       if (!urlCheck.valid) {
         res.status(400).json({ error: urlCheck.error });
         return;
       }
       updates.external_url = urlCheck.url;
+      clearExternalUrl = urlCheck.url === null;
     }
-    const item = await MarketingService.updateMarketingItem(req.params.id, updates);
+    const item = await MarketingService.updateMarketingItem(req.params.id, updates, { clearExternalUrl });
     if (!item) {
       res.status(404).json({ error: 'Marketing item not found.' });
       return;

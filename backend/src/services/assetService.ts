@@ -101,7 +101,11 @@ export class AssetService {
     return (await this.getAssetById(data.id))!;
   }
 
-  static async updateAsset(id: string, updates: Partial<Asset>): Promise<Asset | null> {
+  static async updateAsset(
+    id: string,
+    updates: Partial<Asset>,
+    options: { clearPreviewUrl?: boolean } = {}
+  ): Promise<Asset | null> {
     const db = getDb();
     const now = new Date().toISOString();
     const existing = await this.getAssetById(id);
@@ -116,7 +120,7 @@ export class AssetService {
         status = COALESCE(?, status),
         pipeline_stage = COALESCE(?, pipeline_stage),
         tags_json = COALESCE(?, tags_json),
-        preview_url = COALESCE(?, preview_url),
+        preview_url = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, preview_url) END,
         file_path = COALESCE(?, file_path),
         file_size = COALESCE(?, file_size),
         technical_meta_json = COALESCE(?, technical_meta_json),
@@ -131,6 +135,7 @@ export class AssetService {
       updates.status ?? null,
       updates.pipeline_stage ?? null,
       updates.tags_json ?? null,
+      options.clearPreviewUrl ? 1 : 0,
       updates.preview_url ?? null,
       updates.file_path ?? null,
       updates.file_size ?? null,

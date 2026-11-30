@@ -65,7 +65,11 @@ export class MarketingService {
     return (await this.getMarketingItemById(data.id))!;
   }
 
-  static async updateMarketingItem(id: string, updates: Partial<MarketingItem>): Promise<MarketingItem | null> {
+  static async updateMarketingItem(
+    id: string,
+    updates: Partial<MarketingItem>,
+    options: { clearExternalUrl?: boolean } = {}
+  ): Promise<MarketingItem | null> {
     const db = getDb();
     const existing = await this.getMarketingItemById(id);
     if (!existing) return null;
@@ -79,7 +83,7 @@ export class MarketingService {
         creative_asset_ids_json = COALESCE(?, creative_asset_ids_json),
         scheduled_date = COALESCE(?, scheduled_date),
         status = COALESCE(?, status),
-        external_url = COALESCE(?, external_url),
+        external_url = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, external_url) END,
         deliverables = COALESCE(?, deliverables)
       WHERE id = ?
     `).run(
@@ -90,6 +94,7 @@ export class MarketingService {
       updates.creative_asset_ids_json ?? null,
       updates.scheduled_date ?? null,
       updates.status ?? null,
+      options.clearExternalUrl ? 1 : 0,
       updates.external_url ?? null,
       updates.deliverables ?? null,
       id

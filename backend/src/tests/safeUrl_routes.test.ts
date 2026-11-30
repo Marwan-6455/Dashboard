@@ -119,6 +119,65 @@ describe('URL validation on asset, marketing and changeset routes', () => {
       expect(res.body.asset.preview_url).toBe('https://example.test/a');
     });
 
+    it('clears the stored preview_url when PATCH sends an empty string', async () => {
+      const created = await createAsset({ preview_url: 'https://keep.test/original' });
+      const id = created.body.asset.id as string;
+
+      const res = await request(app)
+        .patch(`/api/assets/${id}`)
+        .set(auth())
+        .send({ preview_url: '' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.asset.preview_url).toBeNull();
+
+      const row = db.prepare('SELECT preview_url FROM assets WHERE id = ?').get(id) as { preview_url: string | null };
+      expect(row.preview_url).toBeNull();
+    });
+
+    it('clears the stored preview_url when PATCH sends null', async () => {
+      const created = await createAsset({ preview_url: 'https://keep.test/original' });
+      const id = created.body.asset.id as string;
+
+      const res = await request(app)
+        .patch(`/api/assets/${id}`)
+        .set(auth())
+        .send({ preview_url: null });
+
+      expect(res.status).toBe(200);
+      expect(res.body.asset.preview_url).toBeNull();
+
+      const row = db.prepare('SELECT preview_url FROM assets WHERE id = ?').get(id) as { preview_url: string | null };
+      expect(row.preview_url).toBeNull();
+    });
+
+    it('leaves preview_url unchanged when PATCH omits the key', async () => {
+      const created = await createAsset({ preview_url: 'https://keep.test/original' });
+      const id = created.body.asset.id as string;
+
+      const res = await request(app)
+        .patch(`/api/assets/${id}`)
+        .set(auth())
+        .send({ name: 'Renamed asset' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.asset.name).toBe('Renamed asset');
+      expect(res.body.asset.preview_url).toBe('https://keep.test/original');
+    });
+
+    it('sets a normalized preview_url when PATCH sends a valid URL', async () => {
+      const created = await createAsset({ preview_url: 'https://keep.test/original' });
+      const id = created.body.asset.id as string;
+
+      const res = await request(app)
+        .patch(`/api/assets/${id}`)
+        .set(auth())
+        .send({ preview_url: 'https://Example.test/b' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.asset.preview_url).toBe('https://example.test/b');
+    });
+
     it('stores an empty preview_url as null when creating an asset', async () => {
       const res = await createAsset({ preview_url: '' });
 
@@ -163,6 +222,65 @@ describe('URL validation on asset, marketing and changeset routes', () => {
 
       expect(res.status).toBe(201);
       expect(res.body.item.external_url).toBe('https://example.test/a');
+    });
+
+    it('clears the stored external_url when PATCH sends an empty string', async () => {
+      const created = await createMarketingItem({ external_url: 'https://keep.test/original' });
+      const id = created.body.item.id as string;
+
+      const res = await request(app)
+        .patch(`/api/marketing/${id}`)
+        .set(auth())
+        .send({ external_url: '' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.item.external_url).toBeNull();
+
+      const row = db.prepare('SELECT external_url FROM marketing_items WHERE id = ?').get(id) as { external_url: string | null };
+      expect(row.external_url).toBeNull();
+    });
+
+    it('clears the stored external_url when PATCH sends null', async () => {
+      const created = await createMarketingItem({ external_url: 'https://keep.test/original' });
+      const id = created.body.item.id as string;
+
+      const res = await request(app)
+        .patch(`/api/marketing/${id}`)
+        .set(auth())
+        .send({ external_url: null });
+
+      expect(res.status).toBe(200);
+      expect(res.body.item.external_url).toBeNull();
+
+      const row = db.prepare('SELECT external_url FROM marketing_items WHERE id = ?').get(id) as { external_url: string | null };
+      expect(row.external_url).toBeNull();
+    });
+
+    it('leaves external_url unchanged when PATCH omits the key', async () => {
+      const created = await createMarketingItem({ external_url: 'https://keep.test/original' });
+      const id = created.body.item.id as string;
+
+      const res = await request(app)
+        .patch(`/api/marketing/${id}`)
+        .set(auth())
+        .send({ title: 'Renamed post' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.item.title).toBe('Renamed post');
+      expect(res.body.item.external_url).toBe('https://keep.test/original');
+    });
+
+    it('sets a normalized external_url when PATCH sends a valid URL', async () => {
+      const created = await createMarketingItem({ external_url: 'https://keep.test/original' });
+      const id = created.body.item.id as string;
+
+      const res = await request(app)
+        .patch(`/api/marketing/${id}`)
+        .set(auth())
+        .send({ external_url: 'https://Example.test/b' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.item.external_url).toBe('https://example.test/b');
     });
 
     it('stores an empty external_url as null when creating a marketing item', async () => {

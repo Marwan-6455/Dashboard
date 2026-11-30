@@ -15,6 +15,18 @@ import { normalizeOptionalHttpUrl } from '../utils/safeUrl.js';
 
 export const evidenceRouter = Router();
 
+// Only these types are safe to render in the browser. Everything else — text,
+// logs, archives, unknown or missing content types — is forced to download.
+const INLINE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'video/mp4',
+  'video/webm'
+]);
+
 evidenceRouter.use(authMiddleware);
 evidenceRouter.use(checkWorkspaceSuspension);
 
@@ -66,9 +78,11 @@ evidenceRouter.get('/:id/file', asyncHandler(async (req: AuthenticatedRequest, r
   }
 
   // Security headers
+  const contentType = (item.content_type || 'application/octet-stream').toLowerCase();
+  const disposition = INLINE_MIME_TYPES.has(contentType) ? 'inline' : 'attachment';
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Type', item.content_type || 'application/octet-stream');
-  res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(item.original_filename)}"`);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${encodeURIComponent(item.original_filename)}"`);
 
   const stream = fs.createReadStream(filePath);
   stream.pipe(res);
