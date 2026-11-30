@@ -5,6 +5,7 @@ import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { User, UserRole } from '../types/index.js';
 import { AdminService } from '../services/adminService.js';
+import { getEffectiveRoles } from '../services/effectiveRoles.js';
 import { acceptInvitationByToken, validateInvitationGrant } from '../services/invitationService.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
@@ -244,22 +245,11 @@ authRouter.delete('/invitations/:id', authMiddleware, asyncHandler(async (req: A
   const workspaceId = req.user.workspace_id || 'ws_cindermarch';
 
   // Check role
-  const memberRecord = db.prepare(`
-    SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?
-  `).get(workspaceId, req.user.id) as { role: UserRole } | undefined;
-
-  let callerRoles: string[] = [];
-  try {
-    callerRoles = JSON.parse(req.user.roles || '[]');
-  } catch {}
-
+  const effectiveRoles = await getEffectiveRoles(req.user.id, workspaceId, db);
   const isOwnerOrAdmin =
-    memberRecord?.role === 'owner' ||
-    memberRecord?.role === 'super_admin' ||
-    memberRecord?.role === 'admin' ||
-    callerRoles.includes('owner') ||
-    callerRoles.includes('super_admin') ||
-    callerRoles.includes('admin');
+    effectiveRoles.has('owner') ||
+    effectiveRoles.has('super_admin') ||
+    effectiveRoles.has('admin');
 
   if (!isOwnerOrAdmin) {
     res.status(403).json({ error: 'Only owners or admins can revoke invitations.' });

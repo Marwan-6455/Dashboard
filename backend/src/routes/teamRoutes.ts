@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
+import { getEffectiveRoles } from '../services/effectiveRoles.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
@@ -166,8 +167,9 @@ teamRouter.post('/teams', asyncHandler(async (req: AuthenticatedRequest, res: Re
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
   // Authorization check: Owner or Admin only
-  const callerRoles = JSON.parse(req.user?.roles || '[]');
-  const isOwnerOrAdmin = callerRoles.includes('owner') || callerRoles.includes('super_admin') || callerRoles.includes('admin');
+  const effectiveRoles = await getEffectiveRoles(req.user!.id, workspaceId, db);
+  const isOwnerOrAdmin =
+    effectiveRoles.has('owner') || effectiveRoles.has('super_admin') || effectiveRoles.has('admin');
   if (!isOwnerOrAdmin) {
     res.status(403).json({ error: 'Only workspace owners or admins can create new teams.' });
     return;
@@ -397,8 +399,9 @@ teamRouter.post('/:id/members', asyncHandler(async (req: AuthenticatedRequest, r
   }
 
   // Authorization check: Workspace Owner, Super Admin, Admin, or the Team Manager
-  const callerRoles = JSON.parse(req.user?.roles || '[]');
-  const isOwnerOrAdmin = callerRoles.includes('owner') || callerRoles.includes('super_admin') || callerRoles.includes('admin');
+  const effectiveRoles = await getEffectiveRoles(req.user!.id, workspaceId, db);
+  const isOwnerOrAdmin =
+    effectiveRoles.has('owner') || effectiveRoles.has('super_admin') || effectiveRoles.has('admin');
   const isTeamManager = team.manager_id === req.user?.id;
 
   if (!isOwnerOrAdmin && !isTeamManager) {
@@ -435,8 +438,9 @@ teamRouter.delete('/:id/members/:userId', asyncHandler(async (req: Authenticated
     return;
   }
 
-  const callerRoles = JSON.parse(req.user?.roles || '[]');
-  const isOwnerOrAdmin = callerRoles.includes('owner') || callerRoles.includes('super_admin') || callerRoles.includes('admin');
+  const effectiveRoles = await getEffectiveRoles(req.user!.id, workspaceId, db);
+  const isOwnerOrAdmin =
+    effectiveRoles.has('owner') || effectiveRoles.has('super_admin') || effectiveRoles.has('admin');
   const isTeamManager = team.manager_id === req.user?.id;
 
   if (!isOwnerOrAdmin && !isTeamManager && req.user?.id !== userId) {
@@ -459,11 +463,13 @@ teamRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Res
   const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const targetId = req.params.id;
 
+  const effectiveRoles = await getEffectiveRoles(req.user!.id, workspaceId, db);
+  const isOwnerOrAdmin =
+    effectiveRoles.has('owner') || effectiveRoles.has('super_admin') || effectiveRoles.has('admin');
+
   // Check if team
   const team = db.prepare('SELECT * FROM teams WHERE (id = ? OR slug = ?) AND workspace_id = ?').get(targetId, targetId, workspaceId) as any;
   if (team) {
-    const callerRoles = JSON.parse(req.user?.roles || '[]');
-    const isOwnerOrAdmin = callerRoles.includes('owner') || callerRoles.includes('super_admin') || callerRoles.includes('admin');
     const isTeamManager = team.manager_id === req.user?.id;
 
     if (!isOwnerOrAdmin && !isTeamManager) {
@@ -504,8 +510,6 @@ teamRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Res
     return;
   }
 
-  const callerRoles = JSON.parse(req.user?.roles || '[]');
-  const isOwnerOrAdmin = callerRoles.includes('owner') || callerRoles.includes('super_admin') || callerRoles.includes('admin');
   if (!isOwnerOrAdmin && req.user?.id !== targetId) {
     res.status(403).json({ error: 'Not authorized to update this user.' });
     return;

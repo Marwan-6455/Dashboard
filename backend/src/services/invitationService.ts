@@ -4,8 +4,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
 import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
-import { User, UserRole } from '../types/index.js';
+import { User } from '../types/index.js';
 import { buildGuardedActivityStatement } from './activityService.js';
+import { getEffectiveRoles } from './effectiveRoles.js';
 
 export const INVITABLE_ROLES = [
   'team_member',
@@ -40,13 +41,13 @@ export function isInvitationExpired(expiresAt: string, nowMs: number): boolean {
   return !Number.isFinite(expiresMs) || expiresMs <= nowMs;
 }
 
-export function validateInvitationGrant(opts: {
+export async function validateInvitationGrant(opts: {
   requestedRole: string;
   actorId: string;
   workspaceId: string;
   teamId?: string | null;
   db?: DatabaseSync;
-}): { allowed: true; role: InvitableRole } | { allowed: false; statusCode: number; error: string } {
+}): Promise<{ allowed: true; role: InvitableRole } | { allowed: false; statusCode: number; error: string }> {
   const { requestedRole, actorId, workspaceId, teamId } = opts;
   const db = opts.db || getDb();
 
@@ -58,37 +59,15 @@ export function validateInvitationGrant(opts: {
     };
   }
 
-  const ws = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
-    | { owner_id: string; primary_owner_id: string | null }
-    | undefined;
-  const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
+  const effectiveRoles = await getEffectiveRoles(actorId, workspaceId, db);
 
-  const memberRow = db
-    .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
-    .get(workspaceId, actorId) as { role: UserRole } | undefined;
-  const userRow = db.prepare('SELECT roles FROM users WHERE id = ?').get(actorId) as { roles: string } | undefined;
-
-  let userRoles: string[] = [];
-  if (userRow?.roles) {
-    try {
-      userRoles = JSON.parse(userRow.roles);
-    } catch {
-      userRoles = [];
-    }
-  }
-
-  const isOwnerOrSuperAdmin =
-    actorId === primaryOwnerId ||
-    memberRow?.role === 'owner' ||
-    memberRow?.role === 'super_admin' ||
-    userRoles.includes('owner') ||
-    userRoles.includes('super_admin');
+  const isOwnerOrSuperAdmin = effectiveRoles.has('owner') || effectiveRoles.has('super_admin');
 
   if (isOwnerOrSuperAdmin) {
     return { allowed: true, role: requestedRole };
   }
 
-  const isAdmin = memberRow?.role === 'admin' || userRoles.includes('admin');
+  const isAdmin = effectiveRoles.has('admin');
   if (isAdmin) {
     if (requestedRole === 'admin') {
       return {
@@ -100,7 +79,7 @@ export function validateInvitationGrant(opts: {
     return { allowed: true, role: requestedRole };
   }
 
-  const isTeamManager = memberRow?.role === 'team_manager' || userRoles.includes('team_manager');
+  const isTeamManager = effectiveRoles.has('team_manager');
   if (isTeamManager) {
     if (!(NON_MANAGEMENT_INVITABLE_ROLES as readonly string[]).includes(requestedRole)) {
       return {

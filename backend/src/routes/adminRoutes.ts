@@ -1,7 +1,8 @@
-import { Router, Response } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { AdminService } from '../services/adminService.js';
+import { getEffectiveRoles } from '../services/effectiveRoles.js';
 import { UserRole } from '../types/index.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
@@ -10,7 +11,11 @@ export const adminRouter = Router();
 adminRouter.use(authMiddleware);
 
 // Middleware enforcing that caller is at least a Super Admin or Owner
-function requireAdminAccess(req: AuthenticatedRequest, res: Response, next: () => void) {
+async function requireAdminAccess(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -19,38 +24,35 @@ function requireAdminAccess(req: AuthenticatedRequest, res: Response, next: () =
   const workspaceId = req.user.workspace_id || 'ws_cindermarch';
   const db = getDb();
 
-  const member = db.prepare(`
-    SELECT role, is_suspended, status 
-    FROM workspace_members 
-    WHERE workspace_id = ? AND user_id = ?
-  `).get(workspaceId, req.user.id) as any;
-
-  if (!member || member.is_suspended === 1 || member.status === 'suspended') {
-    res.status(403).json({ error: 'Access denied: Your account is suspended.' });
-    return;
-  }
-
-  let callerRoles: string[] = [];
   try {
-    callerRoles = JSON.parse(req.user.roles || '[]');
-  } catch {}
+    const member = db.prepare(`
+      SELECT role, is_suspended, status
+      FROM workspace_members
+      WHERE workspace_id = ? AND user_id = ?
+    `).get(workspaceId, req.user.id) as any;
 
-  const isSuperAdminOrOwner =
-    member.role === 'owner' ||
-    member.role === 'super_admin' ||
-    member.role === 'admin' ||
-    callerRoles.includes('owner') ||
-    callerRoles.includes('super_admin') ||
-    callerRoles.includes('admin');
+    if (!member || member.is_suspended === 1 || member.status === 'suspended') {
+      res.status(403).json({ error: 'Access denied: Your account is suspended.' });
+      return;
+    }
 
-  if (!isSuperAdminOrOwner) {
-    res.status(403).json({
-      error: 'Access denied: Administration portal requires Super Admin or Primary Owner access.'
-    });
-    return;
+    const effectiveRoles = await getEffectiveRoles(req.user.id, workspaceId, db);
+    const isSuperAdminOrOwner =
+      effectiveRoles.has('owner') ||
+      effectiveRoles.has('super_admin') ||
+      effectiveRoles.has('admin');
+
+    if (!isSuperAdminOrOwner) {
+      res.status(403).json({
+        error: 'Access denied: Administration portal requires Super Admin or Primary Owner access.'
+      });
+      return;
+    }
+
+    next();
+  } catch (err) {
+    next(err);
   }
-
-  next();
 }
 
 adminRouter.use(requireAdminAccess);
