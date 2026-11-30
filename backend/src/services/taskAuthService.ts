@@ -1,4 +1,7 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 
 export interface TaskPermissions {
   userId: string;
@@ -15,14 +18,19 @@ export class TaskAuthService {
   /**
    * Resolve authoritative task permissions for a user in a workspace
    */
-  static getPermissions(userId: string, workspaceId = 'ws_cindermarch', db = getDb()): TaskPermissions {
-    const member = db.prepare(`
+  static async getPermissions(
+    userId: string,
+    workspaceId = 'ws_cindermarch',
+    dbInput: Db | DatabaseSync = getDb()
+  ): Promise<TaskPermissions> {
+    const db = asDb(dbInput);
+    const member = await db.get<{ role: string; status: string; is_suspended: number }>(`
       SELECT role, status, is_suspended 
       FROM workspace_members 
       WHERE workspace_id = ? AND user_id = ?
-    `).get(workspaceId, userId) as { role: string; status: string; is_suspended: number } | undefined;
+    `, [workspaceId, userId]);
 
-    const userRow = db.prepare('SELECT roles FROM users WHERE id = ?').get(userId) as { roles: string } | undefined;
+    const userRow = await db.get<{ roles: string }>('SELECT roles FROM users WHERE id = ?', [userId]);
     let roles: string[] = [];
     if (userRow?.roles) {
       try {
@@ -30,7 +38,7 @@ export class TaskAuthService {
       } catch {}
     }
 
-    const wsRow = db.prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?').get(workspaceId) as any;
+    const wsRow = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [workspaceId]);
     const isPrimaryOwner = wsRow?.primary_owner_id === userId || wsRow?.owner_id === userId;
 
     const isApexOwner = isPrimaryOwner || member?.role === 'owner' || roles.includes('owner');
@@ -44,12 +52,12 @@ export class TaskAuthService {
     let managedProjectIds: string[] = [];
 
     if (canManageAll) {
-      const allTeams = db.prepare('SELECT id, project_id FROM teams WHERE workspace_id = ?').all(workspaceId) as any[];
+      const allTeams = await db.all<any>('SELECT id, project_id FROM teams WHERE workspace_id = ?', [workspaceId]);
       managedTeamIds = allTeams.map((t) => t.id);
       managedProjectIds = Array.from(new Set(allTeams.map((t) => t.project_id).filter(Boolean)));
     } else if (isTeamManager) {
       // Find teams where user is manager in teams table OR has role='manager' in team_members
-      const explicitManagedTeams = db.prepare(`
+      const explicitManagedTeams = await db.all<any>(`
         SELECT t.id, t.project_id
         FROM teams t
         WHERE t.workspace_id = ? 
@@ -57,9 +65,9 @@ export class TaskAuthService {
             t.manager_id = ? 
             OR t.id IN (SELECT tm.team_id FROM team_members tm WHERE tm.user_id = ? AND tm.role = 'manager')
           )
-      `).all(workspaceId, userId, userId) as any[];
+      `, [workspaceId, userId, userId]);
 
-      const workspaceProjects = db.prepare('SELECT id FROM projects WHERE workspace_id = ? OR workspace_id IS NULL').all(workspaceId) as any[];
+      const workspaceProjects = await db.all<any>('SELECT id FROM projects WHERE workspace_id = ? OR workspace_id IS NULL', [workspaceId]);
       const validProjectIds = workspaceProjects.map((p) => p.id);
 
       if (explicitManagedTeams.length > 0) {
@@ -67,19 +75,19 @@ export class TaskAuthService {
         managedProjectIds = validProjectIds;
       } else {
         // Check if member belongs to any team
-        const memberTeams = db.prepare(`
+        const memberTeams = await db.all<any>(`
           SELECT t.id, t.project_id
           FROM teams t
           JOIN team_members tm ON t.id = tm.team_id
           WHERE t.workspace_id = ? AND tm.user_id = ?
-        `).all(workspaceId, userId) as any[];
+        `, [workspaceId, userId]);
 
         if (memberTeams.length > 0) {
           managedTeamIds = memberTeams.map((t) => t.id);
           managedProjectIds = validProjectIds;
         } else {
           // If appointed workspace team_manager without team rows yet, they have general team management in workspace
-          const allTeams = db.prepare('SELECT id, project_id FROM teams WHERE workspace_id = ?').all(workspaceId) as any[];
+          const allTeams = await db.all<any>('SELECT id, project_id FROM teams WHERE workspace_id = ?', [workspaceId]);
           managedTeamIds = allTeams.map((t) => t.id);
           managedProjectIds = validProjectIds;
         }
@@ -104,7 +112,7 @@ export class TaskAuthService {
   static async verifyCanCreateTask(
     actorId: string,
     taskData: { teamId?: string | null; projectId?: string | null; workspaceId?: string | null; ownerId?: string | null },
-    db = getDb()
+    db: Db | DatabaseSync = getDb()
   ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = taskData.workspaceId || 'ws_cindermarch';
     const perms = await this.getPermissions(actorId, wsId, db);
@@ -157,7 +165,7 @@ export class TaskAuthService {
     actorId: string,
     existingTask: any,
     updates: any,
-    db = getDb()
+    db: Db | DatabaseSync = getDb()
   ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = existingTask.workspace_id || 'ws_cindermarch';
     const perms = await this.getPermissions(actorId, wsId, db);
@@ -264,7 +272,7 @@ export class TaskAuthService {
   static async verifyCanDeleteTask(
     actorId: string,
     existingTask: any,
-    db = getDb()
+    db: Db | DatabaseSync = getDb()
   ): Promise<{ allowed: boolean; statusCode?: number; error?: string }> {
     const wsId = existingTask.workspace_id || 'ws_cindermarch';
     const perms = await this.getPermissions(actorId, wsId, db);

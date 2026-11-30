@@ -49,7 +49,7 @@ async function canViewEvidence(
   evidence: any,
   userId: string,
   workspaceId: string,
-  perms: ReturnType<typeof TaskAuthService.getPermissions>,
+  perms: Awaited<ReturnType<typeof TaskAuthService.getPermissions>>,
   db = getDb()
 ): Promise<boolean> {
   if (!(await isActiveWorkspaceMember(userId, workspaceId, db))) {
