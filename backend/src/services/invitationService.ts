@@ -206,7 +206,11 @@ export function acceptInvitationForUser(
   userId: string,
   now: string
 ): DbBatchStatement[] {
+  const membershipId = `wm_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const pendingGuard = "EXISTS (SELECT 1 FROM workspace_invitations WHERE id = ? AND status = 'pending')";
+  const createdMembershipGuard = 'EXISTS (SELECT 1 FROM workspace_members WHERE id = ?)';
+  const bothGuards = `${pendingGuard} AND ${createdMembershipGuard}`;
+
   const statements: DbBatchStatement[] = [
     {
       sql: `
@@ -215,7 +219,7 @@ export function acceptInvitationForUser(
         WHERE ${pendingGuard}
         ON CONFLICT(workspace_id, user_id) DO NOTHING
       `,
-      params: [`wm_${Date.now()}_${uuidv4().slice(0, 8)}`, inv.workspace_id, userId, inv.role, now, inv.id]
+      params: [membershipId, inv.workspace_id, userId, inv.role, now, inv.id]
     }
   ];
 
@@ -224,16 +228,16 @@ export function acceptInvitationForUser(
       sql: `
         INSERT OR IGNORE INTO team_members (id, team_id, user_id, role, joined_at)
         SELECT ?, ?, ?, 'member', ?
-        WHERE ${pendingGuard}
+        WHERE ${bothGuards}
       `,
-      params: [`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now, inv.id]
+      params: [`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now, inv.id, membershipId]
     });
   }
 
   statements.push(
     {
-      sql: `UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ? AND ${pendingGuard}`,
-      params: [inv.workspace_id, now, userId, inv.id]
+      sql: `UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ? AND ${bothGuards}`,
+      params: [inv.workspace_id, now, userId, inv.id, membershipId]
     },
     buildGuardedActivityStatement(
       {
@@ -247,12 +251,12 @@ export function acceptInvitationForUser(
           role: inv.role
         }
       },
-      pendingGuard,
-      [inv.id]
+      bothGuards,
+      [inv.id, membershipId]
     ),
     {
-      sql: "UPDATE workspace_invitations SET status = 'accepted' WHERE id = ? AND status = 'pending'",
-      params: [inv.id]
+      sql: `UPDATE workspace_invitations SET status = 'accepted' WHERE id = ? AND status = 'pending' AND ${createdMembershipGuard}`,
+      params: [inv.id, membershipId]
     }
   );
 
@@ -356,7 +360,8 @@ export async function provisionInvitedUserByEmail(
 export async function acceptInvitationByToken(
   invitationToken: string,
   userId: string,
-  dbOrRaw: Db | DatabaseSync = getDb()
+  dbOrRaw: Db | DatabaseSync = getDb(),
+  options?: { beforeBatch?: (db: Db) => Promise<void> | void }
 ): Promise<{ workspaceId: string }> {
   const db = asDb(dbOrRaw);
   const inv = await db.get<InvitationRow>(
@@ -410,9 +415,22 @@ export async function acceptInvitationByToken(
     throw err;
   }
 
+  if (options?.beforeBatch) {
+    await options.beforeBatch(db);
+  }
+
   const now = new Date().toISOString();
   const results = await db.batch(acceptInvitationForUser(inv, userId, now));
   if (results[results.length - 1]?.changes !== 1) {
+    const racedMembership = await db.get<{ id: string }>(
+      'SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?',
+      [inv.workspace_id, userId]
+    );
+    if (racedMembership) {
+      const err: any = new Error('You are already a member of this workspace.');
+      err.statusCode = 409;
+      throw err;
+    }
     const err: any = new Error('Invalid or expired invitation token.');
     err.statusCode = 400;
     throw err;

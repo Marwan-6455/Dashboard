@@ -248,4 +248,39 @@ describe('Invitation token acceptance', () => {
       .get('ws_main', 'usr_alice');
     expect(membership).toEqual({ role: 'designer', status: 'active' });
   });
+
+  it('rejects with 409 and writes nothing when a membership is inserted between pre-check and batch', async () => {
+    const token = insertInvitation({
+      id: 'inv_race_mem',
+      email: 'alice@cindermarch.studio',
+      role: 'reviewer'
+    });
+
+    await expect(
+      acceptInvitationByToken(token, 'usr_alice', db, {
+        beforeBatch: () => {
+          insertMembership('usr_alice', 'developer', 'active');
+        }
+      })
+    ).rejects.toMatchObject({
+      message: 'You are already a member of this workspace.',
+      statusCode: 409
+    });
+
+    const inv = db.prepare("SELECT status FROM workspace_invitations WHERE id = 'inv_race_mem'").get() as any;
+    expect(inv.status).toBe('pending');
+
+    const user = db.prepare("SELECT workspace_id FROM users WHERE id = 'usr_alice'").get() as any;
+    expect(user.workspace_id).toBeNull();
+
+    const activities = db
+      .prepare("SELECT COUNT(*) as c FROM activity_events WHERE actor_id = 'usr_alice' AND action = 'invitation_accepted'")
+      .get() as any;
+    expect(activities.c).toBe(0);
+
+    const membership = db
+      .prepare("SELECT role, status FROM workspace_members WHERE workspace_id = 'ws_main' AND user_id = 'usr_alice'")
+      .get();
+    expect(membership).toEqual({ role: 'developer', status: 'active' });
+  });
 });
