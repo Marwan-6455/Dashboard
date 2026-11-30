@@ -1,9 +1,12 @@
 import { v4 as uuidv4 } from 'uuid';
 import path from 'node:path';
 import fs from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { Evidence, EvidenceType } from '../types/index.js';
-import { recordActivity } from './activityService.js';
+import { buildActivityStatement } from './activityService.js';
 import { TaskAuthService, assertActiveMember } from './taskAuthService.js';
 
 interface ScopedFilters {
@@ -20,20 +23,30 @@ function httpError(statusCode: number, message: string): Error {
   return err;
 }
 
-function isActiveWorkspaceMember(userId: string, workspaceId: string, db = getDb()): boolean {
-  const row = db.prepare(`
+async function isActiveWorkspaceMember(
+  userId: string,
+  workspaceId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<boolean> {
+  const db = asDb(dbInput);
+  const row = await db.get(`
     SELECT 1 FROM workspace_members
     WHERE workspace_id = ? AND user_id = ? AND is_suspended = 0 AND status = 'active'
-  `).get(workspaceId, userId);
+  `, [workspaceId, userId]);
 
   return Boolean(row);
 }
 
-function isWorkspaceMember(userId: string, workspaceId: string, db = getDb()): boolean {
-  const row = db.prepare(`
+async function isWorkspaceMember(
+  userId: string,
+  workspaceId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<boolean> {
+  const db = asDb(dbInput);
+  const row = await db.get(`
     SELECT 1 FROM workspace_members
     WHERE workspace_id = ? AND user_id = ?
-  `).get(workspaceId, userId);
+  `, [workspaceId, userId]);
 
   return Boolean(row);
 }
@@ -50,8 +63,9 @@ async function canViewEvidence(
   userId: string,
   workspaceId: string,
   perms: Awaited<ReturnType<typeof TaskAuthService.getPermissions>>,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<boolean> {
+  const db = asDb(dbInput);
   if (!(await isActiveWorkspaceMember(userId, workspaceId, db))) {
     return false;
   }
@@ -85,18 +99,19 @@ export async function createEvidence(
     relatedChangesetId?: string | null;
   },
   uploaderId: string,
-  workspaceIdOrDb: string | ReturnType<typeof getDb> = 'ws_cindermarch',
-  dbArg?: ReturnType<typeof getDb>
+  workspaceIdOrDb: string | Db | DatabaseSync = 'ws_cindermarch',
+  dbArg?: Db | DatabaseSync
 ): Promise<Evidence> {
   const workspaceId = typeof workspaceIdOrDb === 'string' ? workspaceIdOrDb : 'ws_cindermarch';
-  const db = typeof workspaceIdOrDb === 'string' ? dbArg || getDb() : workspaceIdOrDb;
+  const db = asDb(typeof workspaceIdOrDb === 'string' ? dbArg || getDb() : workspaceIdOrDb);
 
   assertActiveMember(await TaskAuthService.getPermissions(uploaderId, workspaceId, db));
 
   if (data.taskId) {
-    const task = db.prepare('SELECT id, workspace_id FROM tasks WHERE id = ?').get(data.taskId) as
-      | { id: string; workspace_id: string | null }
-      | undefined;
+    const task = await db.get<{ id: string; workspace_id: string | null }>(
+      'SELECT id, workspace_id FROM tasks WHERE id = ?',
+      [data.taskId]
+    );
 
     if (!task) {
       throw httpError(404, `Task ${data.taskId} not found.`);
@@ -110,42 +125,48 @@ export async function createEvidence(
   const id = `ev_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
 
-  const stmt = db.prepare(`
-    INSERT INTO evidence (
-      id, task_id, uploader_id, original_filename, stored_filename,
-      file_path, content_type, file_size, evidence_type,
-      description, external_url, related_changeset_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  stmt.run(
-    id,
-    data.taskId || null,
-    uploaderId,
-    data.originalFilename,
-    data.storedFilename,
-    data.filePath,
-    data.contentType,
-    data.fileSize,
-    data.evidenceType,
-    data.description,
-    data.externalUrl || null,
-    data.relatedChangesetId || null,
-    now
-  );
+  const statements: DbBatchStatement[] = [
+    {
+      sql: `
+        INSERT INTO evidence (
+          id, task_id, uploader_id, original_filename, stored_filename,
+          file_path, content_type, file_size, evidence_type,
+          description, external_url, related_changeset_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      params: [
+        id,
+        data.taskId || null,
+        uploaderId,
+        data.originalFilename,
+        data.storedFilename,
+        data.filePath,
+        data.contentType,
+        data.fileSize,
+        data.evidenceType,
+        data.description,
+        data.externalUrl || null,
+        data.relatedChangesetId || null,
+        now
+      ]
+    }
+  ];
 
   if (data.taskId) {
-    await recordActivity(
-      uploaderId,
-      'evidence_uploaded',
-      data.taskId,
-      null,
-      data.originalFilename,
-      'application',
-      { evidenceId: id, evidenceType: data.evidenceType, size: data.fileSize },
-      db
+    statements.push(
+      buildActivityStatement({
+        actorId: uploaderId,
+        action: 'evidence_uploaded',
+        relatedTaskId: data.taskId,
+        previousValue: null,
+        newValue: data.originalFilename,
+        source: 'application',
+        metadata: { evidenceId: id, evidenceType: data.evidenceType, size: data.fileSize }
+      })
     );
   }
+
+  await db.batch(statements);
 
   return {
     id,
@@ -164,7 +185,11 @@ export async function createEvidence(
   };
 }
 
-export async function getEvidence(filters: ScopedFilters, db = getDb()): Promise<any[]> {
+export async function getEvidence(
+  filters: ScopedFilters,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any[]> {
+  const db = asDb(dbInput);
   if (!(await isActiveWorkspaceMember(filters.userId, filters.workspaceId, db))) {
     return [];
   }
@@ -204,7 +229,7 @@ export async function getEvidence(filters: ScopedFilters, db = getDb()): Promise
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const stmt = db.prepare(`
+  return await db.all(`
     SELECT 
       e.*,
       u.display_name as uploader_name,
@@ -215,13 +240,12 @@ export async function getEvidence(filters: ScopedFilters, db = getDb()): Promise
     LEFT JOIN tasks t ON e.task_id = t.id
     ${whereClause}
     ORDER BY e.created_at DESC
-  `);
-
-  return stmt.all(...params);
+  `, params);
 }
 
-export function getEvidenceById(id: string, db = getDb()): any {
-  const stmt = db.prepare(`
+export async function getEvidenceById(id: string, dbInput: Db | DatabaseSync = getDb()): Promise<any> {
+  const db = asDb(dbInput);
+  return await db.get(`
     SELECT 
       e.*,
       u.display_name as uploader_name,
@@ -233,16 +257,16 @@ export function getEvidenceById(id: string, db = getDb()): any {
     JOIN users u ON e.uploader_id = u.id
     LEFT JOIN tasks t ON e.task_id = t.id
     WHERE e.id = ?
-  `);
-  return stmt.get(id);
+  `, [id]);
 }
 
 export async function getAuthorizedEvidenceById(
   id: string,
   userId: string,
   workspaceId: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<any> {
+  const db = asDb(dbInput);
   const evidence = await getEvidenceById(id, db);
   if (!evidence) {
     throw httpError(404, `Evidence ${id} not found.`);
@@ -257,7 +281,13 @@ export async function getAuthorizedEvidenceById(
   return evidence;
 }
 
-export async function deleteEvidence(id: string, actorId: string, workspaceId: string, db = getDb()): Promise<void> {
+export async function deleteEvidence(
+  id: string,
+  actorId: string,
+  workspaceId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<void> {
+  const db = asDb(dbInput);
   const evidence = await getEvidenceById(id, db);
   if (!evidence) {
     throw httpError(404, `Evidence ${id} not found.`);
@@ -298,18 +328,26 @@ export async function deleteEvidence(id: string, actorId: string, workspaceId: s
     }
   }
 
-  db.prepare('DELETE FROM evidence WHERE id = ?').run(id);
+  const statements: DbBatchStatement[] = [
+    {
+      sql: 'DELETE FROM evidence WHERE id = ?',
+      params: [id]
+    }
+  ];
 
   if (evidence.task_id) {
-    await recordActivity(
-      actorId,
-      'evidence_removed',
-      evidence.task_id,
-      evidence.original_filename,
-      null,
-      'application',
-      { evidenceId: id },
-      db
+    statements.push(
+      buildActivityStatement({
+        actorId,
+        action: 'evidence_removed',
+        relatedTaskId: evidence.task_id,
+        previousValue: evidence.original_filename,
+        newValue: null,
+        source: 'application',
+        metadata: { evidenceId: id }
+      })
     );
   }
+
+  await db.batch(statements);
 }
