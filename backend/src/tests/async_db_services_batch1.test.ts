@@ -105,4 +105,50 @@ describe('Async Db conversion: adminService, statsService, strikeWorker', () => 
     await tick1;
     expect(evaluate).toHaveBeenCalledTimes(1);
   });
+
+  it('supersedes a stale tick after staleAfterMs and does not let the old tick clear the new tick record', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-28T12:00:00.000Z'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const gate1 = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const gate2 = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+
+    const evaluate = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await gate1;
+        return [];
+      })
+      .mockImplementationOnce(async () => {
+        await gate2;
+        return [];
+      });
+
+    const tick1 = runStrikeTick({ workspaceId: 'ws_cindermarch', db, evaluate, staleAfterMs: 1000 });
+    await runStrikeTick({ workspaceId: 'ws_cindermarch', db, evaluate, staleAfterMs: 1000 });
+    expect(evaluate).toHaveBeenCalledTimes(1);
+
+    // Advance past staleAfterMs -> tick 2 supersedes tick 1
+    vi.advanceTimersByTime(1001);
+    const tick2 = runStrikeTick({ workspaceId: 'ws_cindermarch', db, evaluate, staleAfterMs: 1000 });
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Superseding stale tick'));
+
+    // Old tick 1 finishes while tick 2 is still running -> must NOT clear tick 2's record
+    releaseFirst();
+    await tick1;
+
+    await runStrikeTick({ workspaceId: 'ws_cindermarch', db, evaluate, staleAfterMs: 1000 });
+    expect(evaluate).toHaveBeenCalledTimes(2);
+
+    releaseSecond();
+    await tick2;
+  });
 });

@@ -4,25 +4,39 @@ import type { Db } from '../db/db.js';
 import { unwrapRaw } from '../db/sqliteDb.js';
 import { evaluateOverdueDeadlines } from './strikeService.js';
 
+export const DEFAULT_STALE_TICK_MS = 5 * 60 * 1000;
+
 export interface StrikeTickDeps {
   workspaceId?: string;
   db?: Db | DatabaseSync;
   evaluate?: (workspaceId: string, db: DatabaseSync) => Promise<unknown[]>;
+  staleAfterMs?: number;
 }
 
 let workerInterval: NodeJS.Timeout | null = null;
-let isTickRunning = false;
+let activeTick: { id: number; startedAt: number } | null = null;
+let nextTickId = 1;
 
 /**
  * Run a single deadline strike evaluation tick.
- * Skips if a previous tick is still in flight, and logs errors without throwing.
+ * Skips if a non-stale tick is still in flight, supersedes a stale tick with a
+ * warning, and logs errors without throwing.
  */
 export async function runStrikeTick(deps: StrikeTickDeps = {}): Promise<void> {
-  if (isTickRunning) {
-    return;
+  const now = Date.now();
+  const staleAfterMs = deps.staleAfterMs ?? DEFAULT_STALE_TICK_MS;
+
+  if (activeTick) {
+    const ageMs = now - activeTick.startedAt;
+    if (ageMs <= staleAfterMs) {
+      return;
+    }
+    console.warn(`[StrikeWorker] Superseding stale tick #${activeTick.id} (age: ${ageMs}ms).`);
   }
 
-  isTickRunning = true;
+  const tickId = nextTickId++;
+  activeTick = { id: tickId, startedAt: now };
+
   try {
     const workspaceId = deps.workspaceId ?? 'ws_cindermarch';
     const db = unwrapRaw(deps.db ?? getDb());
@@ -36,7 +50,9 @@ export async function runStrikeTick(deps: StrikeTickDeps = {}): Promise<void> {
     const message = err?.message || 'Unknown error';
     console.error(`[StrikeWorker] Tick error (${name}): ${message}`);
   } finally {
-    isTickRunning = false;
+    if (activeTick?.id === tickId) {
+      activeTick = null;
+    }
   }
 }
 
