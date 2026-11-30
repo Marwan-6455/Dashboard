@@ -426,4 +426,98 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       .get() as any;
     expect(revokeAudits.c).toBe(1);
   });
+
+  it('revoking a real super admin writes one audit row, updates users.roles, and sets membership to team_member', async () => {
+    await AdminService.appointSuperAdmin({
+      workspaceId: 'ws_cindermarch',
+      actorId: 'usr_owner',
+      targetUserId: 'usr_candidate1'
+    });
+
+    const res = await AdminService.revokeSuperAdmin({
+      workspaceId: 'ws_cindermarch',
+      actorId: 'usr_owner',
+      targetUserId: 'usr_candidate1',
+      reason: 'Scheduled rotation'
+    });
+    expect(res).toEqual({ success: true });
+
+    const mem = db
+      .prepare("SELECT role FROM workspace_members WHERE workspace_id = 'ws_cindermarch' AND user_id = 'usr_candidate1'")
+      .get() as any;
+    expect(mem.role).toBe('team_member');
+
+    const user = db.prepare("SELECT roles FROM users WHERE id = 'usr_candidate1'").get() as any;
+    expect(JSON.parse(user.roles)).toEqual(['developer']);
+
+    const audits = db
+      .prepare("SELECT action, reason FROM admin_audit_log WHERE action = 'super_admin_revoked' AND target_id = 'usr_candidate1'")
+      .all() as any[];
+    expect(audits).toHaveLength(1);
+    expect(audits[0].reason).toBe('Scheduled rotation');
+  });
+
+  it('revoking an ordinary team member or developer leaves users.roles unchanged, writes no audit row, and changes nothing', async () => {
+    const beforeUser = db.prepare("SELECT roles FROM users WHERE id = 'usr_member'").get() as any;
+    const beforeMem = db
+      .prepare("SELECT role FROM workspace_members WHERE workspace_id = 'ws_cindermarch' AND user_id = 'usr_member'")
+      .get() as any;
+
+    await AdminService.revokeSuperAdmin({
+      workspaceId: 'ws_cindermarch',
+      actorId: 'usr_owner',
+      targetUserId: 'usr_member'
+    });
+
+    const afterUser = db.prepare("SELECT roles FROM users WHERE id = 'usr_member'").get() as any;
+    const afterMem = db
+      .prepare("SELECT role FROM workspace_members WHERE workspace_id = 'ws_cindermarch' AND user_id = 'usr_member'")
+      .get() as any;
+    const audits = db
+      .prepare("SELECT COUNT(*) as c FROM admin_audit_log WHERE action = 'super_admin_revoked' AND target_id = 'usr_member'")
+      .get() as any;
+
+    expect(afterUser.roles).toBe(beforeUser.roles);
+    expect(afterMem.role).toBe(beforeMem.role);
+    expect(audits.c).toBe(0);
+  });
+
+  it('a forced failure in the final revoke statement rolls back roles, membership, and audit log', async () => {
+    await AdminService.appointSuperAdmin({
+      workspaceId: 'ws_cindermarch',
+      actorId: 'usr_owner',
+      targetUserId: 'usr_candidate1'
+    });
+
+    const beforeUser = db.prepare("SELECT roles FROM users WHERE id = 'usr_candidate1'").get() as any;
+
+    db.exec(`
+      CREATE TRIGGER abort_revoke_member_update
+      BEFORE UPDATE OF role ON workspace_members
+      WHEN NEW.user_id = 'usr_candidate1' AND NEW.role = 'team_member'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced_revoke_failure');
+      END;
+    `);
+
+    await expect(
+      AdminService.revokeSuperAdmin({
+        workspaceId: 'ws_cindermarch',
+        actorId: 'usr_owner',
+        targetUserId: 'usr_candidate1'
+      })
+    ).rejects.toThrow(/forced_revoke_failure/);
+
+    const afterMem = db
+      .prepare("SELECT role FROM workspace_members WHERE workspace_id = 'ws_cindermarch' AND user_id = 'usr_candidate1'")
+      .get() as any;
+    const afterUser = db.prepare("SELECT roles FROM users WHERE id = 'usr_candidate1'").get() as any;
+    const audits = db
+      .prepare("SELECT COUNT(*) as c FROM admin_audit_log WHERE action = 'super_admin_revoked' AND target_id = 'usr_candidate1'")
+      .get() as any;
+
+    expect(afterMem.role).toBe('super_admin');
+    expect(afterUser.roles).toBe(beforeUser.roles);
+    expect(audits.c).toBe(0);
+  });
 });

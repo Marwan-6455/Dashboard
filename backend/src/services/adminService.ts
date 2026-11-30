@@ -82,6 +82,22 @@ export class AdminService {
     };
   }
 
+  static buildGuardedAuditStatement(
+    params: Parameters<typeof AdminService.buildAuditStatement>[0],
+    existsClause: string,
+    existsParams: unknown[] = []
+  ): DbBatchStatement {
+    const built = this.buildAuditStatement(params);
+    const placeholders = (built.params ?? []).map(() => '?').join(', ');
+    return {
+      sql: built.sql.replace(
+        /VALUES\s*\([^)]+\)/i,
+        `SELECT ${placeholders}\n      WHERE ${existsClause}`
+      ),
+      params: [...(built.params ?? []), ...existsParams]
+    };
+  }
+
   /**
    * Log an administrative audit record (immutable)
    */
@@ -407,18 +423,32 @@ export class AdminService {
     roles = roles.filter((r) => r !== 'super_admin' && r !== 'admin' && r !== 'owner');
     if (!roles.includes('developer')) roles.push('developer');
 
-    const auditStmt = this.buildAuditStatement({
-      workspaceId: params.workspaceId,
-      actorId: params.actorId,
-      actorName: actorUser.display_name,
-      action: 'super_admin_revoked',
-      targetType: 'user',
-      targetId: params.targetUserId,
-      targetName: targetUser.display_name,
-      reason: params.reason || 'Super Admin privileges revoked by Primary Owner.'
-    });
+    const preRevokeGuard =
+      "EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin')";
 
-    const results = await db.batch([
+    await db.batch([
+      this.buildGuardedAuditStatement(
+        {
+          workspaceId: params.workspaceId,
+          actorId: params.actorId,
+          actorName: actorUser.display_name,
+          action: 'super_admin_revoked',
+          targetType: 'user',
+          targetId: params.targetUserId,
+          targetName: targetUser.display_name,
+          reason: params.reason || 'Super Admin privileges revoked by Primary Owner.'
+        },
+        preRevokeGuard,
+        [params.workspaceId, params.targetUserId]
+      ),
+      {
+        sql: `
+          UPDATE users SET roles = ?, updated_at = ?
+          WHERE id = ?
+            AND ${preRevokeGuard}
+        `,
+        params: [JSON.stringify(roles), now, params.targetUserId, params.workspaceId, params.targetUserId]
+      },
       {
         sql: `
           UPDATE workspace_members
@@ -426,20 +456,8 @@ export class AdminService {
           WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin'
         `,
         params: [params.workspaceId, params.targetUserId]
-      },
-      {
-        sql: `
-          UPDATE users SET roles = ?, updated_at = ?
-          WHERE id = ?
-            AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'team_member')
-        `,
-        params: [JSON.stringify(roles), now, params.targetUserId, params.workspaceId, params.targetUserId]
       }
     ]);
-
-    if (results[0].changes === 1) {
-      await db.run(auditStmt.sql, auditStmt.params);
-    }
 
     return { success: true };
   }
