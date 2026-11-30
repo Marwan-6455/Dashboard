@@ -1,18 +1,27 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { CompletionGateStatus, Task } from '../types/index.js';
 
-export function evaluateCompletionGates(taskId: string, db = getDb()): CompletionGateStatus {
+export async function evaluateCompletionGates(
+  taskId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<CompletionGateStatus> {
+  const db = asDb(dbInput);
+
   // 1. Fetch task
-  const taskStmt = db.prepare('SELECT * FROM tasks WHERE id = ?');
-  const task = taskStmt.get(taskId) as Task | undefined;
+  const task = await db.get<Task>('SELECT * FROM tasks WHERE id = ?', [taskId]);
 
   if (!task) {
     throw new Error(`Task ${taskId} not found.`);
   }
 
   // Fetch hub settings for gate configuration
-  const settingsStmt = db.prepare('SELECT value_json FROM settings WHERE key = ?');
-  const settingsRow = settingsStmt.get('completion_gates') as { value_json: string } | undefined;
+  const settingsRow = await db.get<{ value_json: string }>(
+    'SELECT value_json FROM settings WHERE key = ?',
+    ['completion_gates']
+  );
   const config = settingsRow
     ? JSON.parse(settingsRow.value_json)
     : {
@@ -28,8 +37,7 @@ export function evaluateCompletionGates(taskId: string, db = getDb()): Completio
   const reasons: string[] = [];
 
   // Gate 1: Acceptance Criteria
-  const tacStmt = db.prepare('SELECT * FROM task_acceptance_criteria WHERE task_id = ?');
-  const criteria = tacStmt.all(taskId) as any[];
+  const criteria = await db.all<any>('SELECT * FROM task_acceptance_criteria WHERE task_id = ?', [taskId]);
   const totalCriteria = criteria.length;
   const satisfiedCriteria = criteria.filter((c) => c.is_satisfied === 1).length;
 
@@ -53,12 +61,11 @@ export function evaluateCompletionGates(taskId: string, db = getDb()): Completio
   }
 
   // Gate 2: UVCS Changeset Linked
-  const csStmt = db.prepare(`
+  const changesets = await db.all<any>(`
     SELECT c.* FROM uvcs_changesets c
     JOIN task_changesets tc ON c.id = tc.changeset_id
     WHERE tc.task_id = ?
-  `);
-  const changesets = csStmt.all(taskId) as any[];
+  `, [taskId]);
   const isChangesetExempt = task.is_changeset_exempt === 1;
 
   let changesetPassed = true;
@@ -80,14 +87,13 @@ export function evaluateCompletionGates(taskId: string, db = getDb()): Completio
   }
 
   // Gate 3: Peer Review (Crucial rule: No self-approval!)
-  const reviewStmt = db.prepare(`
+  const reviews = await db.all<any>(`
     SELECT r.*, u.display_name as reviewer_name
     FROM reviews r
     JOIN users u ON r.reviewer_id = u.id
     WHERE r.task_id = ?
     ORDER BY r.created_at DESC
-  `);
-  const reviews = reviewStmt.all(taskId) as any[];
+  `, [taskId]);
 
   let peerReviewPassed = false;
   let approvedReview: any = null;
@@ -126,8 +132,7 @@ export function evaluateCompletionGates(taskId: string, db = getDb()): Completio
   }
 
   // Gate 4: Evidence Attachment
-  const evidenceStmt = db.prepare('SELECT * FROM evidence WHERE task_id = ?');
-  const evidenceList = evidenceStmt.all(taskId) as any[];
+  const evidenceList = await db.all<any>('SELECT * FROM evidence WHERE task_id = ?', [taskId]);
 
   let evidencePassed = true;
   let evidenceDetail = '';
@@ -145,13 +150,12 @@ export function evaluateCompletionGates(taskId: string, db = getDb()): Completio
   }
 
   // Gate 5: Test and Build Reports
-  const reportStmt = db.prepare(`
+  const reports = await db.all<any>(`
     SELECT * FROM test_reports
     WHERE task_id = ?
        OR revision IN (SELECT changeset_id FROM uvcs_changesets WHERE id IN (SELECT changeset_id FROM task_changesets WHERE task_id = ?))
     ORDER BY created_at DESC
-  `);
-  const reports = reportStmt.all(taskId, taskId) as any[];
+  `, [taskId, taskId]);
   const isTestExempt = task.is_test_exempt === 1;
 
   let testsPassed = true;
@@ -187,13 +191,12 @@ export function evaluateCompletionGates(taskId: string, db = getDb()): Completio
   }
 
   // Gate 6: Dependencies
-  const depStmt = db.prepare(`
+  const dependencies = await db.all<any>(`
     SELECT t.id, t.title, t.status
     FROM task_dependencies td
     JOIN tasks t ON td.depends_on_task_id = t.id
     WHERE td.task_id = ?
-  `);
-  const dependencies = depStmt.all(taskId) as any[];
+  `, [taskId]);
   const uncompletedDeps = dependencies.filter((d) => d.status !== 'Verified Complete');
 
   let dependenciesPassed = true;
