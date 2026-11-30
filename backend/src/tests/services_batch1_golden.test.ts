@@ -1696,7 +1696,7 @@ describe('Batch 1 services golden characterization', () => {
           ],
         },
         'T6-FAIL-TEST': {
-          passed: true,
+          passed: false,
           gates: {
             acceptanceCriteria: {
               passed: true,
@@ -1727,13 +1727,14 @@ describe('Batch 1 services golden characterization', () => {
               detail: '1 evidence artifact(s) attached.',
             },
             testReports: {
-              passed: true,
+              passed: false,
               exempt: false,
               exemptionReason: null,
               exemptionApprovedBy: null,
               reportsCount: 8,
-              allPassed: true,
-              detail: '7 passing test report(s) found (Latest: Core on revision cs:100).',
+              allPassed: false,
+              detail:
+                'Latest test run failed: Core on revision cs:fail (this task). A later passing report is required.',
             },
             dependencies: {
               passed: true,
@@ -1741,7 +1742,9 @@ describe('Batch 1 services golden characterization', () => {
               detail: 'No blocking dependencies.',
             },
           },
-          reasons: [],
+          reasons: [
+            'Latest test run failed: Core on revision cs:fail (this task). A later passing report is required.',
+          ],
         },
         'T6-EXEMPT-TEST': {
           passed: true,

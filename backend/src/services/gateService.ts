@@ -154,7 +154,7 @@ export async function evaluateCompletionGates(
     SELECT * FROM test_reports
     WHERE task_id = ?
        OR revision IN (SELECT changeset_id FROM uvcs_changesets WHERE id IN (SELECT changeset_id FROM task_changesets WHERE task_id = ?))
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, id DESC
   `, [taskId, taskId]);
   const isTestExempt = task.is_test_exempt === 1;
 
@@ -170,14 +170,48 @@ export async function evaluateCompletionGates(
       testDetail = 'No test reports found for this task or its linked changesets. A passing test run is required.';
       reasons.push(testDetail);
     } else {
-      const failedReports = reports.filter((r) => r.result === 'Failed' || r.result === 'Error');
+      // Only a real outcome is decisive; "Not Run" carries no signal either way.
+      const isDecisive = (r: any) => r.result === 'Passed' || r.result === 'Failed' || r.result === 'Error';
+
+      // Report streams. The reports above are already newest-first (created_at DESC, id DESC).
+      //  - this task's own reports (task_id = taskId) form a single stream;
+      //  - every report filed by another task, or with no task at all, belongs to the revision it
+      //    was filed against, and each distinct revision forms its own stream (a shared revision is
+      //    shared code: a failure there blocks every task on that revision, a pass does not excuse
+      //    this task's own failing run).
+      // The gate outcome is decided by the latest decisive report of each stream.
+      type ReportStream = { scope: 'this task' | 'linked revision'; latest: any };
+
+      const streams: ReportStream[] = [];
+      const ownLatestDecisive = reports.find((r) => r.task_id === taskId && isDecisive(r));
+      if (ownLatestDecisive) {
+        streams.push({ scope: 'this task', latest: ownLatestDecisive });
+      }
+
+      const revisionLatestDecisive = new Map<string, any>();
+      for (const r of reports) {
+        if (r.task_id === taskId || !isDecisive(r)) continue;
+        const key = r.revision == null ? '' : String(r.revision);
+        if (!revisionLatestDecisive.has(key)) {
+          revisionLatestDecisive.set(key, r);
+        }
+      }
+      for (const latest of revisionLatestDecisive.values()) {
+        streams.push({ scope: 'linked revision', latest });
+      }
+
+      const failedStreams = streams.filter((s) => s.latest.result === 'Failed' || s.latest.result === 'Error');
+      const passedStreams = streams.filter((s) => s.latest.result === 'Passed');
       const passedReports = reports.filter((r) => r.result === 'Passed');
 
-      if (failedReports.length > 0 && passedReports.length === 0) {
+      if (failedStreams.length > 0) {
+        // Failing streams win over passing ones: one red run on any stream blocks completion.
+        const failed = failedStreams[0];
         testsPassed = false;
-        testDetail = `Latest test runs failed (${failedReports.length} failed). No passing test run on record.`;
+        testDetail = `Latest test run failed: ${failed.latest.test_suite} on revision ${failed.latest.revision} (${failed.scope}). A later passing report is required.`;
         reasons.push(testDetail);
-      } else if (passedReports.length === 0) {
+      } else if (passedStreams.length === 0) {
+        // Reports exist but none of them recorded a decisive outcome (all "Not Run").
         testsPassed = false;
         testDetail = 'No passing test report on record.';
         reasons.push(testDetail);

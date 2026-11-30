@@ -227,4 +227,206 @@ describe('Completion Gates & Verification Logic', () => {
     expect(gateStatus.gates.testReports.passed).toBe(true);
     expect(gateStatus.passed).toBe(true);
   });
+
+  describe('gate 5 — decisive test report streams', () => {
+    const T0 = '2026-11-20T10:00:00.000Z';
+    const EARLIER = '2026-11-20T09:00:00.000Z';
+    const LATER = '2026-11-20T11:00:00.000Z';
+
+    const insertTask = (id: string) => {
+      db.prepare(`
+        INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
+        VALUES (?, ?, 'd', 'terminal-6', 'usr_yehia', 'usr_lead', 'P1', 'In Progress', 'usr_lead', ?, ?)
+      `).run(id, id, T0, T0);
+    };
+
+    const insertReport = (
+      id: string,
+      taskId: string | null,
+      revision: string,
+      result: string,
+      createdAt: string
+    ) => {
+      db.prepare(`
+        INSERT INTO test_reports (id, task_id, repository_id, revision, unity_version, test_suite, result, build_result, runner_identity, source, verification_state, start_time, end_time, created_at)
+        VALUES (?, ?, 'Terminal6-Main@cindermarch', ?, '6000.0.25f1', 'Core', ?, 'Not Applicable', 'Runner', 'manual', 'manual_unverified', ?, ?, ?)
+      `).run(id, taskId, revision, result, createdAt, createdAt, createdAt);
+    };
+
+    const linkChangeset = (taskId: string, rowId: string, changesetId: string) => {
+      db.prepare(`
+        INSERT INTO uvcs_changesets (id, repository_id, changeset_id, comment, author, timestamp, source, validation_status, created_at)
+        VALUES (?, 'Terminal6-Main@cindermarch', ?, 'Fix', 'Yehia', ?, 'manual', 'unverified_manual', ?)
+      `).run(rowId, changesetId, T0, T0);
+      db.prepare(`
+        INSERT INTO task_changesets (id, task_id, changeset_id, linked_by, created_at)
+        VALUES (?, ?, ?, 'usr_yehia', ?)
+      `).run(`tc_${rowId}`, taskId, rowId, T0);
+    };
+
+    it('own latest Failed after an older Passed fails the gate', async () => {
+      insertTask('T5-OWN-FAIL');
+      insertReport('rpt_old_pass', 'T5-OWN-FAIL', 'rev-a', 'Passed', EARLIER);
+      insertReport('rpt_new_fail', 'T5-OWN-FAIL', 'rev-b', 'Failed', LATER);
+
+      const gateStatus = await evaluateCompletionGates('T5-OWN-FAIL', db);
+      expect(gateStatus.gates.testReports.passed).toBe(false);
+      expect(gateStatus.gates.testReports.allPassed).toBe(false);
+      expect(gateStatus.gates.testReports.detail).toBe(
+        'Latest test run failed: Core on revision rev-b (this task). A later passing report is required.'
+      );
+      expect(gateStatus.reasons).toContain(
+        'Latest test run failed: Core on revision rev-b (this task). A later passing report is required.'
+      );
+    });
+
+    it('own Failed followed by a later Passed passes', async () => {
+      insertTask('T5-OWN-RECOVER');
+      insertReport('rpt_fail_first', 'T5-OWN-RECOVER', 'rev-a', 'Failed', EARLIER);
+      insertReport('rpt_pass_later', 'T5-OWN-RECOVER', 'rev-b', 'Passed', LATER);
+
+      const gateStatus = await evaluateCompletionGates('T5-OWN-RECOVER', db);
+      expect(gateStatus.gates.testReports.passed).toBe(true);
+      expect(gateStatus.gates.testReports.allPassed).toBe(true);
+      expect(gateStatus.gates.testReports.detail).toBe(
+        '1 passing test report(s) found (Latest: Core on revision rev-b).'
+      );
+      expect(gateStatus.reasons.filter((r) => r.includes('test report') || r.includes('test run'))).toEqual([]);
+    });
+
+    it("another task's Passed on a shared revision no longer masks this task's own latest Failed", async () => {
+      insertTask('T5-MASKED');
+      insertTask('T5-OTHER');
+      linkChangeset('T5-MASKED', 'cs_masked', 'cs:shared');
+      // Another task filed a green run against the shared revision...
+      insertReport('rpt_other_pass', 'T5-OTHER', 'cs:shared', 'Passed', EARLIER);
+      // ...while this task's own latest run is red.
+      insertReport('rpt_own_fail', 'T5-MASKED', 'cs:own', 'Failed', LATER);
+
+      const gateStatus = await evaluateCompletionGates('T5-MASKED', db);
+      expect(gateStatus.gates.testReports.passed).toBe(false);
+      expect(gateStatus.gates.testReports.detail).toBe(
+        'Latest test run failed: Core on revision cs:own (this task). A later passing report is required.'
+      );
+    });
+
+    it("another task's latest Failed on a shared revision blocks", async () => {
+      // A shared revision represents shared code: a failure filed against it blocks every task on
+      // that revision, even when this task's own run against it is green. The green own run does not
+      // excuse the red shared run, so completion stays blocked until the revision itself is green.
+      insertTask('T5-SHARED-RED');
+      insertTask('T5-OTHER-RED');
+      linkChangeset('T5-SHARED-RED', 'cs_shared_red', 'cs:red');
+      insertReport('rpt_own_pass', 'T5-SHARED-RED', 'cs:red', 'Passed', LATER);
+      insertReport('rpt_other_fail', 'T5-OTHER-RED', 'cs:red', 'Failed', EARLIER);
+
+      const gateStatus = await evaluateCompletionGates('T5-SHARED-RED', db);
+      expect(gateStatus.gates.testReports.passed).toBe(false);
+      expect(gateStatus.gates.testReports.detail).toBe(
+        'Latest test run failed: Core on revision cs:red (linked revision). A later passing report is required.'
+      );
+      expect(gateStatus.reasons).toContain(
+        'Latest test run failed: Core on revision cs:red (linked revision). A later passing report is required.'
+      );
+    });
+
+    it('Not Run after Passed still passes', async () => {
+      insertTask('T5-NOTRUN-AFTER');
+      insertReport('rpt_pass', 'T5-NOTRUN-AFTER', 'rev-green', 'Passed', EARLIER);
+      insertReport('rpt_notrun', 'T5-NOTRUN-AFTER', 'rev-green', 'Not Run', LATER);
+
+      const gateStatus = await evaluateCompletionGates('T5-NOTRUN-AFTER', db);
+      expect(gateStatus.gates.testReports.passed).toBe(true);
+      expect(gateStatus.gates.testReports.reportsCount).toBe(2);
+      expect(gateStatus.gates.testReports.detail).toBe(
+        '1 passing test report(s) found (Latest: Core on revision rev-green).'
+      );
+      expect(gateStatus.reasons.filter((r) => r.includes('test report') || r.includes('test run'))).toEqual([]);
+    });
+
+    it('only Not Run fails', async () => {
+      insertTask('T5-NOTRUN-ONLY');
+      insertReport('rpt_notrun_only', 'T5-NOTRUN-ONLY', 'rev-none', 'Not Run', T0);
+
+      const gateStatus = await evaluateCompletionGates('T5-NOTRUN-ONLY', db);
+      expect(gateStatus.gates.testReports.passed).toBe(false);
+      expect(gateStatus.gates.testReports.allPassed).toBe(false);
+      expect(gateStatus.gates.testReports.reportsCount).toBe(1);
+      expect(gateStatus.gates.testReports.detail).toBe('No passing test report on record.');
+      expect(gateStatus.reasons).toContain('No passing test report on record.');
+    });
+
+    it('identical created_at is decided by the larger id', async () => {
+      insertTask('T5-TIE-PASS');
+      insertTask('T5-TIE-FAIL');
+      // Same timestamp: the report with the larger id wins.
+      insertReport('rpt_tie_a', 'T5-TIE-PASS', 'rev-tie', 'Failed', T0);
+      insertReport('rpt_tie_b', 'T5-TIE-PASS', 'rev-tie', 'Passed', T0);
+      insertReport('rpt_tie_c', 'T5-TIE-FAIL', 'rev-tie', 'Passed', T0);
+      insertReport('rpt_tie_d', 'T5-TIE-FAIL', 'rev-tie', 'Failed', T0);
+
+      const passByTie = await evaluateCompletionGates('T5-TIE-PASS', db);
+      expect(passByTie.gates.testReports.passed).toBe(true);
+      expect(passByTie.gates.testReports.detail).toBe(
+        '1 passing test report(s) found (Latest: Core on revision rev-tie).'
+      );
+
+      const failByTie = await evaluateCompletionGates('T5-TIE-FAIL', db);
+      expect(failByTie.gates.testReports.passed).toBe(false);
+      expect(failByTie.gates.testReports.detail).toBe(
+        'Latest test run failed: Core on revision rev-tie (this task). A later passing report is required.'
+      );
+    });
+
+    it('no reports at all keeps the original message', async () => {
+      insertTask('T5-NO-REPORTS');
+
+      const gateStatus = await evaluateCompletionGates('T5-NO-REPORTS', db);
+      expect(gateStatus.gates.testReports.passed).toBe(false);
+      expect(gateStatus.gates.testReports.reportsCount).toBe(0);
+      expect(gateStatus.gates.testReports.detail).toBe(
+        'No test reports found for this task or its linked changesets. A passing test run is required.'
+      );
+    });
+
+    it('exempt tasks keep gate 5 passing without any report', async () => {
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, is_test_exempt, test_exemption_reason, test_exempt_approved_by, created_at, updated_at)
+        VALUES ('T5-EXEMPT-NO-REPORT', 'Exempt', 'd', 'terminal-6', 'usr_yehia', 'usr_lead', 'P1', 'In Progress', 'usr_lead', 1, 'Docs only', 'usr_lead', ?, ?)
+      `).run(now, now);
+
+      const gateStatus = await evaluateCompletionGates('T5-EXEMPT-NO-REPORT', db);
+      expect(gateStatus.gates.testReports.exempt).toBe(true);
+      expect(gateStatus.gates.testReports.passed).toBe(true);
+      expect(gateStatus.gates.testReports.allPassed).toBe(true);
+      expect(gateStatus.gates.testReports.detail).toBe(
+        'Automated test requirement exempt: "Docs only" (Approved by: usr_lead)'
+      );
+      expect(gateStatus.reasons.filter((r) => r.includes('test report') || r.includes('test run'))).toEqual([]);
+    });
+
+    it('optional by hub policy keeps gate 5 passing', async () => {
+      db.prepare('UPDATE settings SET value_json = ? WHERE key = ?').run(
+        JSON.stringify({
+          requireAcceptanceCriteria: false,
+          requireChangeset: false,
+          requirePeerReview: false,
+          requireEvidence: false,
+          requirePassingTests: false,
+          allowChangesetExemptions: true,
+          allowTestExemptions: true
+        }),
+        'completion_gates'
+      );
+      insertTask('T5-OPTIONAL');
+      insertReport('rpt_optional_fail', 'T5-OPTIONAL', 'rev-opt', 'Failed', T0);
+
+      const gateStatus = await evaluateCompletionGates('T5-OPTIONAL', db);
+      expect(gateStatus.gates.testReports.passed).toBe(true);
+      expect(gateStatus.gates.testReports.detail).toBe('Test report verification is optional by hub policy.');
+      expect(gateStatus.reasons).toHaveLength(0);
+      expect(gateStatus.passed).toBe(true);
+    });
+  });
 });
