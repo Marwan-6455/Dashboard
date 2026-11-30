@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
+import request from 'supertest';
+import { app } from '../app.js';
 import { SCHEMA_SQL } from '../db/schema.js';
 import { AdminService } from '../services/adminService.js';
 import { setDbForTesting } from '../db/connection.js';
+import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 
 describe('Three Super Admins & Studio Administration Governance', () => {
   let db: DatabaseSync;
@@ -414,12 +417,15 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       .get() as any;
     expect(appointAudits.c).toBe(1);
 
-    const [r1, r2] = await Promise.all([
+    const revokeOutcomes = await Promise.allSettled([
       AdminService.revokeSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate1' }),
       AdminService.revokeSuperAdmin({ workspaceId: 'ws_cindermarch', actorId: 'usr_owner', targetUserId: 'usr_candidate1' })
     ]);
-    expect(r1.success).toBe(true);
-    expect(r2.success).toBe(true);
+    const revokeFulfilled = revokeOutcomes.filter((o) => o.status === 'fulfilled');
+    const revokeRejected = revokeOutcomes.filter((o) => o.status === 'rejected') as PromiseRejectedResult[];
+    expect(revokeFulfilled).toHaveLength(1);
+    expect(revokeRejected).toHaveLength(1);
+    expect(String(revokeRejected[0].reason)).toMatch(/Target user is not a Super Admin\./);
 
     const revokeAudits = db
       .prepare("SELECT COUNT(*) as c FROM admin_audit_log WHERE action = 'super_admin_revoked' AND target_id = 'usr_candidate1'")
@@ -463,11 +469,13 @@ describe('Three Super Admins & Studio Administration Governance', () => {
       .prepare("SELECT role FROM workspace_members WHERE workspace_id = 'ws_cindermarch' AND user_id = 'usr_member'")
       .get() as any;
 
-    await AdminService.revokeSuperAdmin({
-      workspaceId: 'ws_cindermarch',
-      actorId: 'usr_owner',
-      targetUserId: 'usr_member'
-    });
+    await expect(
+      AdminService.revokeSuperAdmin({
+        workspaceId: 'ws_cindermarch',
+        actorId: 'usr_owner',
+        targetUserId: 'usr_member'
+      })
+    ).rejects.toThrow('Target user is not a Super Admin.');
 
     const afterUser = db.prepare("SELECT roles FROM users WHERE id = 'usr_member'").get() as any;
     const afterMem = db
@@ -519,5 +527,16 @@ describe('Three Super Admins & Studio Administration Governance', () => {
     expect(afterMem.role).toBe('super_admin');
     expect(afterUser.roles).toBe(beforeUser.roles);
     expect(audits.c).toBe(0);
+  });
+
+  it('POST /api/admin/super-admins/revoke returns 400 when target user is not a Super Admin', async () => {
+    enableDevAuth();
+    const res = await request(app)
+      .post('/api/admin/super-admins/revoke')
+      .set(devAuthHeaders('marwanhossam20062007@gmail.com'))
+      .send({ targetUserId: 'usr_member', reason: 'No-op check' });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Target user is not a Super Admin.' });
   });
 });

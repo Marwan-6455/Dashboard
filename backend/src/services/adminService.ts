@@ -426,7 +426,7 @@ export class AdminService {
     const preRevokeGuard =
       "EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'super_admin')";
 
-    await db.batch([
+    const results = await db.batch([
       this.buildGuardedAuditStatement(
         {
           workspaceId: params.workspaceId,
@@ -458,6 +458,17 @@ export class AdminService {
         params: [params.workspaceId, params.targetUserId]
       }
     ]);
+
+    if (results[2].changes !== 1) {
+      const latest = await db.get<{ role: string }>(
+        'SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?',
+        [params.workspaceId, params.targetUserId]
+      );
+      if (!latest || latest.role !== 'super_admin') {
+        throw new Error('Target user is not a Super Admin.');
+      }
+      throw new Error('Unexpected state while revoking Super Admin privileges.');
+    }
 
     return { success: true };
   }
