@@ -1,6 +1,4 @@
-try {
-  (process as any).loadEnvFile?.();
-} catch {}
+import './env.js';
 
 import { app } from './app.js';
 import { assertAuthEnvironment } from './auth/accessJwt.js';
