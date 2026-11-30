@@ -1,8 +1,11 @@
 import { v4 as uuidv4 } from 'uuid';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { ManualUVCSProvider } from '../integrations/ManualUVCSProvider.js';
 import { UVCSChangeset } from '../types/index.js';
-import { recordActivity } from './activityService.js';
+import { buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
 
 const uvcsProvider = new ManualUVCSProvider();
 
@@ -23,8 +26,9 @@ export async function recordChangeset(
     taskId?: string | null;
   },
   userId: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<UVCSChangeset> {
+  const db = asDb(dbInput);
   const repoId = data.repositoryId || 'Terminal6-Main@cindermarch';
   const cleanCsId = data.changesetId.trim();
   const now = new Date().toISOString();
@@ -32,8 +36,10 @@ export async function recordChangeset(
   const affectedFilesJson = data.affectedFiles ? JSON.stringify(data.affectedFiles) : null;
 
   // Check if this changeset already exists in repository
-  const existingStmt = db.prepare('SELECT * FROM uvcs_changesets WHERE repository_id = ? AND changeset_id = ?');
-  let existing = existingStmt.get(repoId, cleanCsId) as any;
+  const existing = await db.get<any>(
+    'SELECT * FROM uvcs_changesets WHERE repository_id = ? AND changeset_id = ?',
+    [repoId, cleanCsId]
+  );
 
   let changesetId: string;
 
@@ -41,15 +47,17 @@ export async function recordChangeset(
     changesetId = existing.id;
   } else {
     changesetId = `cs_${Date.now()}_${uuidv4().slice(0, 8)}`;
-    const insertStmt = db.prepare(`
+    const insertResult = await db.run(`
       INSERT INTO uvcs_changesets (
         id, repository_id, changeset_id, branch, comment, author,
         timestamp, affected_files_json, source, validation_status,
         external_link, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', 'unverified_manual', ?, ?, ?)
-    `);
-
-    insertStmt.run(
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'manual', 'unverified_manual', ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM uvcs_changesets WHERE repository_id = ? AND changeset_id = ?
+      )
+    `, [
       changesetId,
       repoId,
       cleanCsId,
@@ -60,8 +68,20 @@ export async function recordChangeset(
       affectedFilesJson,
       data.externalLink || null,
       userId,
-      now
-    );
+      now,
+      repoId,
+      cleanCsId
+    ]);
+
+    if (insertResult.changes === 0) {
+      const raced = await db.get<{ id: string }>(
+        'SELECT id FROM uvcs_changesets WHERE repository_id = ? AND changeset_id = ?',
+        [repoId, cleanCsId]
+      );
+      if (raced) {
+        changesetId = raced.id;
+      }
+    }
   }
 
   // Link to task if specified
@@ -69,41 +89,56 @@ export async function recordChangeset(
     await linkChangesetToTask(data.taskId, changesetId, userId, db);
   }
 
-  const resultStmt = db.prepare('SELECT * FROM uvcs_changesets WHERE id = ?');
-  return (resultStmt.get(changesetId) as unknown) as UVCSChangeset;
+  return (await db.get<UVCSChangeset>('SELECT * FROM uvcs_changesets WHERE id = ?', [changesetId]))!;
 }
 
 export async function linkChangesetToTask(
   taskId: string,
   changesetId: string,
   userId: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<void> {
-  const checkStmt = db.prepare('SELECT * FROM task_changesets WHERE task_id = ? AND changeset_id = ?');
-  const existing = checkStmt.get(taskId, changesetId);
+  const db = asDb(dbInput);
+  const existing = await db.get(
+    'SELECT * FROM task_changesets WHERE task_id = ? AND changeset_id = ?',
+    [taskId, changesetId]
+  );
 
   if (!existing) {
     const id = `tc_${uuidv4().slice(0, 8)}`;
     const now = new Date().toISOString();
-    const insertStmt = db.prepare(`
-      INSERT INTO task_changesets (id, task_id, changeset_id, linked_by, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `);
-    insertStmt.run(id, taskId, changesetId, userId, now);
-
-    const csStmt = db.prepare('SELECT changeset_id FROM uvcs_changesets WHERE id = ?');
-    const cs = csStmt.get(changesetId) as { changeset_id: string } | undefined;
-
-    await recordActivity(
-      userId,
-      'changeset_linked',
-      taskId,
-      null,
-      cs?.changeset_id || changesetId,
-      'application',
-      { changesetId, repoChangeset: cs?.changeset_id },
-      db
+    const cs = await db.get<{ changeset_id: string }>(
+      'SELECT changeset_id FROM uvcs_changesets WHERE id = ?',
+      [changesetId]
     );
+
+    const activityStmt = buildGuardedActivityStatement(
+      {
+        actorId: userId,
+        action: 'changeset_linked',
+        relatedTaskId: taskId,
+        previousValue: null,
+        newValue: cs?.changeset_id || changesetId,
+        source: 'application',
+        metadata: { changesetId, repoChangeset: cs?.changeset_id }
+      },
+      'EXISTS (SELECT 1 FROM task_changesets WHERE id = ?)',
+      [id]
+    );
+
+    await db.batch([
+      {
+        sql: `
+          INSERT INTO task_changesets (id, task_id, changeset_id, linked_by, created_at)
+          SELECT ?, ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM task_changesets WHERE task_id = ? AND changeset_id = ?
+          )
+        `,
+        params: [id, taskId, changesetId, userId, now, taskId, changesetId]
+      },
+      activityStmt
+    ]);
   }
 }
 
@@ -111,32 +146,41 @@ export async function unlinkChangesetFromTask(
   taskId: string,
   changesetId: string,
   userId: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<void> {
-  db.prepare('DELETE FROM task_changesets WHERE task_id = ? AND changeset_id = ?').run(taskId, changesetId);
-
-  const csStmt = db.prepare('SELECT changeset_id FROM uvcs_changesets WHERE id = ?');
-  const cs = csStmt.get(changesetId) as { changeset_id: string } | undefined;
-
-  await recordActivity(
-    userId,
-    'changeset_unlinked',
-    taskId,
-    cs?.changeset_id || changesetId,
-    null,
-    'application',
-    { changesetId },
-    db
+  const db = asDb(dbInput);
+  const cs = await db.get<{ changeset_id: string }>(
+    'SELECT changeset_id FROM uvcs_changesets WHERE id = ?',
+    [changesetId]
   );
+
+  const activityStmt = buildActivityStatement({
+    actorId: userId,
+    action: 'changeset_unlinked',
+    relatedTaskId: taskId,
+    previousValue: cs?.changeset_id || changesetId,
+    newValue: null,
+    source: 'application',
+    metadata: { changesetId }
+  });
+
+  await db.batch([
+    {
+      sql: 'DELETE FROM task_changesets WHERE task_id = ? AND changeset_id = ?',
+      params: [taskId, changesetId]
+    },
+    activityStmt
+  ]);
 }
 
-export function getChangesets(
+export async function getChangesets(
   filters: {
     taskId?: string;
     author?: string;
   } = {},
-  db = getDb()
-): any[] {
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any[]> {
+  const db = asDb(dbInput);
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -151,7 +195,7 @@ export function getChangesets(
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const stmt = db.prepare(`
+  return await db.all(`
     SELECT 
       cs.*,
       u.display_name as creator_name,
@@ -160,7 +204,5 @@ export function getChangesets(
     LEFT JOIN users u ON cs.created_by = u.id
     ${whereClause}
     ORDER BY cs.timestamp DESC
-  `);
-
-  return stmt.all(...params);
+  `, params);
 }
