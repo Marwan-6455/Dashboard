@@ -7,6 +7,7 @@ import {
   verifyAccessJwt
 } from '../auth/accessJwt.js';
 import { provisionInvitedUserByEmail } from '../services/invitationService.js';
+import { getEffectiveRoles } from '../services/effectiveRoles.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: User;
@@ -198,29 +199,15 @@ export async function authMiddleware(
 }
 
 export function requireRole(allowedRoles: UserRole[]) {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     if (!req.user) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
 
     try {
-      const userRoles: UserRole[] = JSON.parse(req.user.roles);
-
-      // Owner and Super Admin inherently hold admin and team_manager capabilities
-      const effectiveRoles = new Set<string>(userRoles);
-      if (userRoles.includes('owner')) {
-        effectiveRoles.add('super_admin');
-        effectiveRoles.add('admin');
-        effectiveRoles.add('team_manager');
-      }
-      if (userRoles.includes('super_admin')) {
-        effectiveRoles.add('admin');
-        effectiveRoles.add('team_manager');
-      }
-      if (userRoles.includes('admin')) {
-        effectiveRoles.add('team_manager');
-      }
+      const workspaceId = req.user.workspace_id || 'ws_cindermarch';
+      const effectiveRoles = await getEffectiveRoles(req.user.id, workspaceId);
 
       const hasRole = allowedRoles.some((r) => effectiveRoles.has(r));
       if (!hasRole) {
@@ -230,8 +217,8 @@ export function requireRole(allowedRoles: UserRole[]) {
         return;
       }
       next();
-    } catch {
-      res.status(403).json({ error: 'Malformed user role permissions.' });
+    } catch (err) {
+      next(err);
     }
   };
 }
@@ -255,40 +242,44 @@ export function requirePrimaryOwner(req: AuthenticatedRequest, res: Response, ne
   next();
 }
 
-export function requireSuperAdminOrOwner(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export async function requireSuperAdminOrOwner(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
 
   const workspaceId = req.user.workspace_id || 'ws_cindermarch';
-  const db = getDb();
-  const member = db.prepare('SELECT role, is_suspended, status FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(workspaceId, req.user.id) as any;
 
-  if (member?.is_suspended === 1 || member?.status === 'suspended') {
-    res.status(403).json({ error: 'Account suspended.' });
-    return;
-  }
-
-  let roles: string[] = [];
   try {
-    roles = JSON.parse(req.user.roles || '[]');
-  } catch {}
+    const db = getDb();
+    const member = db.prepare(
+      'SELECT role, is_suspended, status FROM workspace_members WHERE workspace_id = ? AND user_id = ?'
+    ).get(workspaceId, req.user.id) as any;
 
-  const isSuperAdminOrOwner =
-    member?.role === 'owner' ||
-    member?.role === 'super_admin' ||
-    member?.role === 'admin' ||
-    roles.includes('owner') ||
-    roles.includes('super_admin') ||
-    roles.includes('admin');
+    if (member?.is_suspended === 1 || member?.status === 'suspended') {
+      res.status(403).json({ error: 'Account suspended.' });
+      return;
+    }
 
-  if (!isSuperAdminOrOwner) {
-    res.status(403).json({ error: 'Access denied: Requires Super Admin or Primary Owner access.' });
-    return;
+    const effectiveRoles = await getEffectiveRoles(req.user.id, workspaceId, db);
+    const isSuperAdminOrOwner =
+      effectiveRoles.has('owner') ||
+      effectiveRoles.has('super_admin') ||
+      effectiveRoles.has('admin');
+
+    if (!isSuperAdminOrOwner) {
+      res.status(403).json({ error: 'Access denied: Requires Super Admin or Primary Owner access.' });
+      return;
+    }
+
+    next();
+  } catch (err) {
+    next(err);
   }
-
-  next();
 }
 
 export function checkWorkspaceSuspension(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
