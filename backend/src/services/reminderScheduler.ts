@@ -1,5 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { ScheduledReminder, ScheduledReminderType } from '../types/index.js';
 
 /**
@@ -39,20 +42,25 @@ export function parseDeadline(deadlineStr: string, _timezone = DEFAULT_STUDIO_TI
 /**
  * Schedule persistent reminders for a task's deadline
  */
-export function scheduleTaskReminders(
+export async function scheduleTaskReminders(
   taskId: string,
   deadlineStr: string | null,
   workspaceId: string | null = 'ws_cindermarch',
-  db = getDb()
-): ScheduledReminder[] {
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<ScheduledReminder[]> {
+  const db = asDb(dbInput);
   // 1. Cancel existing pending deadline reminders for this task to avoid duplicates/obsolete jobs
-  db.prepare(`
-    UPDATE scheduled_reminders
-    SET status = 'cancelled'
-    WHERE task_id = ? AND status = 'pending' AND reminder_type LIKE 'deadline_%'
-  `).run(taskId);
+  const cancelStatement: DbBatchStatement = {
+    sql: `
+      UPDATE scheduled_reminders
+      SET status = 'cancelled'
+      WHERE task_id = ? AND status = 'pending' AND reminder_type LIKE 'deadline_%'
+    `,
+    params: [taskId]
+  };
 
   if (!deadlineStr) {
+    await db.batch([cancelStatement]);
     return [];
   }
 
@@ -61,6 +69,7 @@ export function scheduleTaskReminders(
     deadlineDate = parseDeadline(deadlineStr);
   } catch (err) {
     console.error(`Failed to parse deadline ${deadlineStr} for task ${taskId}:`, err);
+    await db.batch([cancelStatement]);
     return [];
   }
 
@@ -81,13 +90,13 @@ export function scheduleTaskReminders(
   ];
 
   const scheduled: ScheduledReminder[] = [];
-
-  const insertStmt = db.prepare(`
+  const statements: DbBatchStatement[] = [cancelStatement];
+  const insertSql = `
     INSERT INTO scheduled_reminders (
       id, workspace_id, task_id, reminder_type, scheduled_for,
       status, attempts, last_error, created_at, sent_at
     ) VALUES (?, ?, ?, ?, ?, 'pending', 0, null, ?, null)
-  `);
+  `;
 
   for (const config of reminderConfigs) {
     // Only schedule if target time is in the future (or if overdue_daily and task is still incomplete)
@@ -95,14 +104,17 @@ export function scheduleTaskReminders(
       const scheduledFor = new Date(config.timeMs).toISOString();
       const id = `rem_${taskId}_${config.type}_${Date.now()}_${uuidv4().slice(0, 4)}`;
 
-      insertStmt.run(
-        id,
-        workspaceId,
-        taskId,
-        config.type,
-        scheduledFor,
-        createdNow
-      );
+      statements.push({
+        sql: insertSql,
+        params: [
+          id,
+          workspaceId,
+          taskId,
+          config.type,
+          scheduledFor,
+          createdNow
+        ]
+      });
 
       scheduled.push({
         id,
@@ -117,18 +129,24 @@ export function scheduleTaskReminders(
     }
   }
 
+  await db.batch(statements);
+
   return scheduled;
 }
 
 /**
  * Cancel all pending reminders for a task (e.g. When Verified Complete or Blocked/Deleted)
  */
-export function cancelTaskReminders(taskId: string, db = getDb()): number {
-  const result = db.prepare(`
+export async function cancelTaskReminders(
+  taskId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<number> {
+  const db = asDb(dbInput);
+  const result = await db.run(`
     UPDATE scheduled_reminders
     SET status = 'cancelled'
     WHERE task_id = ? AND status = 'pending'
-  `).run(taskId);
+  `, [taskId]);
 
   return Number(result.changes || 0);
 }
@@ -136,8 +154,12 @@ export function cancelTaskReminders(taskId: string, db = getDb()): number {
 /**
  * Query due pending reminders ready to be sent
  */
-export function getDueReminders(nowIso = new Date().toISOString(), db = getDb()): any[] {
-  const stmt = db.prepare(`
+export async function getDueReminders(
+  nowIso = new Date().toISOString(),
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any[]> {
+  const db = asDb(dbInput);
+  return await db.all(`
     SELECT 
       r.*,
       t.title as task_title,
@@ -153,54 +175,53 @@ export function getDueReminders(nowIso = new Date().toISOString(), db = getDb())
     WHERE r.status = 'pending' AND r.scheduled_for <= ?
     ORDER BY r.scheduled_for ASC
     LIMIT 50
-  `);
-
-  return stmt.all(nowIso);
+  `, [nowIso]);
 }
 
 /**
  * Acknowledge reminder delivery result
  */
-export function ackReminder(
+export async function ackReminder(
   reminderId: string,
   success: boolean,
   errorMessage: string | null = null,
-  db = getDb()
-): void {
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<void> {
+  const db = asDb(dbInput);
   const now = new Date().toISOString();
   if (success) {
-    db.prepare(`
+    await db.run(`
       UPDATE scheduled_reminders
       SET status = 'sent', sent_at = ?, attempts = attempts + 1
       WHERE id = ?
-    `).run(now, reminderId);
+    `, [now, reminderId]);
   } else {
-    db.prepare(`
+    await db.run(`
       UPDATE scheduled_reminders
       SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
           attempts = attempts + 1,
           last_error = ?
       WHERE id = ?
-    `).run(errorMessage, reminderId);
+    `, [errorMessage, reminderId]);
   }
 }
 
 /**
  * Get aggregated reminder statistics for observability
  */
-export function getReminderStats(db = getDb()): {
+export async function getReminderStats(dbInput: Db | DatabaseSync = getDb()): Promise<{
   pending: number;
   sent: number;
   cancelled: number;
   failed: number;
   nextDue: string | null;
-} {
-  const countsStmt = db.prepare(`
+}> {
+  const db = asDb(dbInput);
+  const rows = await db.all<{ status: string; count: number }>(`
     SELECT status, COUNT(*) as count
     FROM scheduled_reminders
     GROUP BY status
   `);
-  const rows = countsStmt.all() as Array<{ status: string; count: number }>;
   const stats = { pending: 0, sent: 0, cancelled: 0, failed: 0, nextDue: null as string | null };
 
   for (const r of rows) {
@@ -210,12 +231,11 @@ export function getReminderStats(db = getDb()): {
     if (r.status === 'failed') stats.failed = r.count;
   }
 
-  const nextDueStmt = db.prepare(`
+  const nextRow = await db.get<{ scheduled_for: string }>(`
     SELECT scheduled_for FROM scheduled_reminders
     WHERE status = 'pending'
     ORDER BY scheduled_for ASC LIMIT 1
   `);
-  const nextRow = nextDueStmt.get() as { scheduled_for: string } | undefined;
   if (nextRow) {
     stats.nextDue = nextRow.scheduled_for;
   }
