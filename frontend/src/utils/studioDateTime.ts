@@ -61,6 +61,44 @@ export function formatStudioDateTime(
   });
 }
 
+export interface RelativeDeadline {
+  label: string;
+  severity: 'critical' | 'warning' | 'normal';
+}
+
+/**
+ * Describe how far a deadline is from now, e.g. `23h overdue`, `Due in 5h`.
+ * Overdue hours are converted to whole days only after taking their absolute
+ * value, so 23h shows hours and 30h shows one day.
+ */
+export function getRelativeDeadline(deadlineStr: string): RelativeDeadline {
+  const due = new Date(deadlineStr).getTime();
+  if (Number.isNaN(due)) {
+    return { label: 'No date', severity: 'normal' };
+  }
+
+  const diffHours = Math.round((due - Date.now()) / (1000 * 60 * 60));
+
+  if (diffHours < 0) {
+    const absHours = Math.abs(diffHours);
+    const overdueDays = Math.floor(absHours / 24);
+    return {
+      label: overdueDays === 0 ? `${absHours}h overdue` : `${overdueDays}d overdue`,
+      severity: 'critical'
+    };
+  }
+  if (diffHours <= 24) {
+    return {
+      label: diffHours === 0 ? 'Due now' : `Due in ${diffHours}h`,
+      severity: 'warning'
+    };
+  }
+  return {
+    label: `Due in ${Math.round(diffHours / 24)}d`,
+    severity: 'normal'
+  };
+}
+
 /**
  * Format a UTC ISO timestamp as a date-only studio string, e.g. `Oct 20, 2026`.
  */

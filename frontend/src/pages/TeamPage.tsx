@@ -30,6 +30,7 @@ import { useAuth } from '../context/AuthContext.js';
 import { PriorityBadge } from '../components/PriorityBadge.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { useToast } from '../context/ToastContext.js';
+import { formatStudioDateTime } from '../utils/studioDateTime.js';
 
 interface TeamPageProps {
   onNavigateToTasksByOwner?: (ownerId: string) => void;
@@ -478,7 +479,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                               color: new Date(task.deadline) < new Date() ? 'var(--status-blocked)' : 'var(--text-secondary)'
                             }}
                           >
-                            Due: {new Date(task.deadline).toLocaleDateString()}
+                            Due: {formatStudioDateTime(task.deadline)}
                           </span>
                         )}
                       </div>

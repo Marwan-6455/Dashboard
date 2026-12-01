@@ -1642,6 +1642,48 @@ export function runMigrations(db: DatabaseSync, targetVersion?: number): void {
       throw err;
     }
   }
+
+  // Migration 019: Task assignment requests with priority
+  const m19 = stmt.get('019_task_requests_priority');
+  if (!m19) {
+    try {
+      console.log('[Migration 019] Creating task_requests with priority...');
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS task_requests (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+          project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+          team_id TEXT REFERENCES teams(id) ON DELETE SET NULL,
+          requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL,
+          reason TEXT,
+          priority TEXT NOT NULL DEFAULT 'P2' CHECK(priority IN ('P0', 'P1', 'P2')),
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_task_requests_ws ON task_requests(workspace_id, status);
+        CREATE INDEX IF NOT EXISTS idx_task_requests_requester ON task_requests(requester_id);
+      `);
+
+      // Add the column safely if an earlier install already has the table.
+      const cols = db.prepare('PRAGMA table_info(task_requests)').all() as any[];
+      if (!cols.some((c) => c.name === 'priority')) {
+        db.exec("ALTER TABLE task_requests ADD COLUMN priority TEXT NOT NULL DEFAULT 'P2';");
+      }
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '019_task_requests_priority',
+        new Date().toISOString()
+      );
+      console.log('Migration 019 (task_requests_priority) applied successfully.');
+    } catch (err) {
+      console.error('Error applying migration 019:', err);
+      throw err;
+    }
+  }
 }
 
 

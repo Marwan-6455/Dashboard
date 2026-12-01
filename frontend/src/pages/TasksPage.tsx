@@ -29,6 +29,7 @@ import { RequestTaskModal } from '../components/RequestTaskModal.js';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from '../context/ToastContext.js';
 import { apiRequest } from '../api/client.js';
+import { formatStudioDateTime, getRelativeDeadline } from '../utils/studioDateTime.js';
 
 interface TasksPageProps {
   onNavigateToTask: (taskId: string) => void;
@@ -103,11 +104,16 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const [ownerFilter, setOwnerFilter] = useState<string>(initialFilterOwner || '');
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [priorityFilter, setPriorityFilter] = useState<string>('');
+  const [tagFilter, setTagFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [sortBy, setSortBy] = useState<SortOption>('updated_desc');
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Ignore responses that arrive after a newer fetch has started
+  const requestIdRef = useRef(0);
 
   // Drag and drop state
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
@@ -117,6 +123,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const [gateFailureTask, setGateFailureTask] = useState<any | null>(null);
 
   const fetchTasks = async () => {
+    const requestId = ++requestIdRef.current;
     try {
       setIsLoading(true);
       const query = new URLSearchParams();
@@ -126,7 +133,8 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       if (ownerFilter) query.set('ownerId', ownerFilter);
       if (categoryFilter) query.set('category', categoryFilter);
       if (priorityFilter) query.set('priority', priorityFilter);
-      if (searchQuery) query.set('search', searchQuery);
+      if (tagFilter) query.set('tag', tagFilter);
+      if (debouncedSearch) query.set('search', debouncedSearch);
 
       if (activeTab === 'my' && user?.id) {
         query.set('myTasksOnly', 'true');
@@ -143,14 +151,21 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       }
 
       const res = await apiRequest(`/api/tasks?${query.toString()}`);
+      if (requestId !== requestIdRef.current) return;
       setTasks(res.tasks || []);
       setError(null);
     } catch (err: any) {
+      if (requestId !== requestIdRef.current) return;
       setError(err.message);
     } finally {
-      setIsLoading(false);
+      if (requestId === requestIdRef.current) setIsLoading(false);
     }
   };
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => setDebouncedSearch(searchQuery), 300);
+    return () => window.clearTimeout(handle);
+  }, [searchQuery]);
 
   useEffect(() => {
     if (initialFilterStatus !== undefined) setStatusFilter(initialFilterStatus);
@@ -166,7 +181,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 
   useEffect(() => {
     fetchTasks();
-  }, [statusFilter, teamFilter, ownerFilter, categoryFilter, priorityFilter, searchQuery, activeTab, activeProjectId]);
+  }, [statusFilter, teamFilter, ownerFilter, categoryFilter, priorityFilter, tagFilter, debouncedSearch, activeTab, activeProjectId]);
 
   // Client-side sorting for responsive instant ordering
   const sortedTasks = useMemo(() => {
@@ -194,6 +209,30 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     });
     return list;
   }, [tasks, sortBy]);
+
+  const availableTags = useMemo(() => {
+    const tags = new Set<string>();
+    for (const task of tasks) {
+      if (!task.tags_json) continue;
+      try {
+        const parsed = JSON.parse(task.tags_json);
+        if (Array.isArray(parsed)) {
+          for (const tag of parsed) {
+            if (typeof tag === 'string' && tag.trim()) tags.add(tag.trim());
+          }
+        }
+      } catch {
+        // ignore malformed tag payloads
+      }
+    }
+    return Array.from(tags).sort((a, b) => a.localeCompare(b));
+  }, [tasks]);
+
+  const tagOptions = useMemo(() => {
+    const tags = new Set(availableTags);
+    if (tagFilter) tags.add(tagFilter);
+    return Array.from(tags).sort((a, b) => a.localeCompare(b));
+  }, [availableTags, tagFilter]);
 
   const handleQuickStatusChange = async (taskId: string, newStatus: TaskStatus) => {
     const targetTask = tasks.find((t) => t.id === taskId);
@@ -289,12 +328,20 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     setOwnerFilter('');
     setCategoryFilter('');
     setPriorityFilter('');
+    setTagFilter('');
     setSearchQuery('');
     setActiveTab('all');
   };
 
   const hasActiveFilters = Boolean(
-    statusFilter || teamFilter || ownerFilter || categoryFilter || priorityFilter || searchQuery || activeTab !== 'all'
+    statusFilter ||
+      teamFilter ||
+      ownerFilter ||
+      categoryFilter ||
+      priorityFilter ||
+      tagFilter ||
+      searchQuery ||
+      activeTab !== 'all'
   );
 
   return (
@@ -431,6 +478,21 @@ export const TasksPage: React.FC<TasksPageProps> = ({
           <option value="P2">P2 — Polish / Minor</option>
         </select>
 
+        {/* Label Filter */}
+        <select
+          className="form-control"
+          style={{ width: 'auto', minWidth: '130px' }}
+          value={tagFilter}
+          onChange={(e) => setTagFilter(e.target.value)}
+        >
+          <option value="">All Labels</option>
+          {tagOptions.map((tag) => (
+            <option key={tag} value={tag}>
+              #{tag}
+            </option>
+          ))}
+        </select>
+
         {/* Category Filter */}
         <select
           className="form-control"
@@ -518,7 +580,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
               </tr>
             </thead>
             <tbody>
-              {isLoading ? (
+              {isLoading && tasks.length === 0 ? (
                 <tr>
                   <td colSpan={10} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
                     Loading tasks...
@@ -570,6 +632,10 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                     effectiveDeadline &&
                     new Date(effectiveDeadline).getTime() < Date.now() &&
                     task.status !== 'Verified Complete';
+                  const relativeDeadline =
+                    effectiveDeadline && task.status !== 'Verified Complete'
+                      ? getRelativeDeadline(effectiveDeadline)
+                      : null;
 
                   return (
                     <tr
@@ -708,15 +774,29 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                             fontWeight: isOverdue ? 700 : 500
                           }}
                         >
-                          {effectiveDeadline ? new Date(effectiveDeadline).toLocaleDateString() : '—'}
+                          {effectiveDeadline ? formatStudioDateTime(effectiveDeadline) : '—'}
                         </div>
                         {task.is_deadline_exempt === 1 ? (
                           <div style={{ fontSize: '10px', color: 'var(--status-complete)' }}>POLICY EXEMPT</div>
                         ) : task.extended_deadline ? (
                           <div style={{ fontSize: '10px', color: 'var(--status-review)' }}>EXTENDED</div>
-                        ) : isOverdue ? (
-                          <div style={{ fontSize: '10px', color: '#EF4444' }}>OVERDUE</div>
                         ) : null}
+                        {relativeDeadline && (
+                          <div
+                            style={{
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              color:
+                                relativeDeadline.severity === 'critical'
+                                  ? '#EF4444'
+                                  : relativeDeadline.severity === 'warning'
+                                  ? '#F59E0B'
+                                  : 'var(--text-muted)'
+                            }}
+                          >
+                            {relativeDeadline.label}
+                          </div>
+                        )}
                       </td>
 
                       <td style={{ textAlign: 'right' }}>
@@ -775,6 +855,10 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                         effectiveDeadline &&
                         new Date(effectiveDeadline).getTime() < Date.now() &&
                         t.status !== 'Verified Complete';
+                      const relativeDeadline =
+                        effectiveDeadline && t.status !== 'Verified Complete'
+                          ? getRelativeDeadline(effectiveDeadline)
+                          : null;
 
                       return (
                         <div
@@ -844,7 +928,36 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                               </span>
                             </div>
 
-                            <div style={{ textAlign: 'right' }}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'flex-end',
+                                gap: '4px'
+                              }}
+                            >
+                              {(canManage || t.owner_id === user?.id) && (
+                                <select
+                                  className="form-control"
+                                  style={{ fontSize: '10.5px', padding: '2px 6px', width: 'auto' }}
+                                  value={t.status}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) =>
+                                    handleQuickStatusChange(t.id, e.target.value as TaskStatus)
+                                  }
+                                >
+                                  {(canManage
+                                    ? STATUS_COLUMNS
+                                    : Array.from(
+                                        new Set(['Backlog', 'In Progress', 'Ready for Review', 'Blocked', t.status])
+                                      )
+                                  ).map((s) => (
+                                    <option key={s} value={s}>
+                                      {s}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                               <div
                                 className="mono"
                                 style={{
@@ -853,8 +966,24 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                                   fontWeight: isOverdue ? 700 : 500
                                 }}
                               >
-                                {effectiveDeadline ? new Date(effectiveDeadline).toLocaleDateString() : 'No date'}
+                                {effectiveDeadline ? formatStudioDateTime(effectiveDeadline) : 'No date'}
                               </div>
+                              {relativeDeadline && (
+                                <div
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    color:
+                                      relativeDeadline.severity === 'critical'
+                                        ? '#EF4444'
+                                        : relativeDeadline.severity === 'warning'
+                                        ? '#F59E0B'
+                                        : 'var(--text-muted)'
+                                  }}
+                                >
+                                  {relativeDeadline.label}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>

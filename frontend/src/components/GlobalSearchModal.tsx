@@ -3,6 +3,7 @@ import { Search, X, CheckSquare, ArrowRight, Clock, Users, ShieldAlert } from 'l
 import { Task } from '../types/index.js';
 import { PriorityBadge } from './PriorityBadge.js';
 import { StatusBadge } from './StatusBadge.js';
+import { formatStudioDate } from '../utils/studioDateTime.js';
 
 interface GlobalSearchModalProps {
   isOpen: boolean;
@@ -226,7 +227,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                         {t.deadline && (
                           <>
                             <span>•</span>
-                            <span className="mono">Due {new Date(t.deadline).toLocaleDateString()}</span>
+                            <span className="mono">Due {formatStudioDate(t.deadline)}</span>
                           </>
                         )}
                       </div>

@@ -39,7 +39,8 @@ import { useToast } from '../context/ToastContext.js';
 import {
   utcIsoToStudioDatetimeLocal,
   formatStudioDateTime,
-  formatStudioDate
+  formatStudioDate,
+  getRelativeDeadline
 } from '../utils/studioDateTime.js';
 
 interface TaskDetailPageProps {
@@ -303,6 +304,17 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
   const isOwner = !!(user && task.owner_id === user.id);
   const isReviewer = !!(user && task.reviewer_id === user.id);
   const hasPendingReview = task.reviews?.some((r) => r.decision === 'Pending');
+  const effectiveDeadline = task.extended_deadline || task.deadline;
+  const relativeDeadline =
+    effectiveDeadline && task.status !== 'Verified Complete'
+      ? getRelativeDeadline(effectiveDeadline)
+      : null;
+  const relativeDeadlineColor =
+    relativeDeadline?.severity === 'critical'
+      ? '#EF4444'
+      : relativeDeadline?.severity === 'warning'
+      ? '#F59E0B'
+      : 'var(--text-muted)';
 
   const renderNextActionBanner = () => {
     switch (task.status) {
@@ -865,11 +877,28 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                   <span style={{ color: 'var(--text-secondary)' }}>Designated Reviewer:</span>
                   <strong>{task.reviewer_name || 'None Assigned'}</strong>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: 'var(--text-secondary)' }}>Target Milestone:</span>
-                  <strong className="mono">
-                    {task.deadline ? formatStudioDateTime(task.deadline) : 'None scheduled'}
-                  </strong>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <strong className="mono">
+                      {task.deadline ? formatStudioDateTime(task.deadline) : 'None scheduled'}
+                    </strong>
+                    {relativeDeadline && (
+                      <span
+                        style={{
+                          fontSize: '10px',
+                          fontWeight: 700,
+                          color: relativeDeadlineColor,
+                          border: `1px solid ${relativeDeadlineColor}`,
+                          borderRadius: '3px',
+                          padding: '1px 6px',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        {relativeDeadline.label}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 {task.extended_deadline && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--status-review)' }}>

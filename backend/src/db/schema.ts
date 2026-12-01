@@ -82,6 +82,24 @@ CREATE INDEX IF NOT EXISTS idx_notif_unread ON notifications(user_id, is_read);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_notif_source_reminder
   ON notifications(source_reminder_id) WHERE source_reminder_id IS NOT NULL;
 
+-- Developer Task Assignment Requests table
+CREATE TABLE IF NOT EXISTS task_requests (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  team_id TEXT REFERENCES teams(id) ON DELETE SET NULL,
+  requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  reason TEXT,
+  priority TEXT NOT NULL DEFAULT 'P2' CHECK(priority IN ('P0', 'P1', 'P2')),
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_requests_ws ON task_requests(workspace_id, status);
+CREATE INDEX IF NOT EXISTS idx_task_requests_requester ON task_requests(requester_id);
+
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,

@@ -33,6 +33,7 @@ taskRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response
     ownerId,
     reviewerId,
     priority,
+    tag,
     search,
     projectId,
     workspaceId,
@@ -52,6 +53,7 @@ taskRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response
     ownerId: ownerId as string,
     reviewerId: reviewerId as string,
     priority: priority as string,
+    tag: tag as string,
     search: search as string,
     projectId: projectId as string,
     workspaceId: effectiveWorkspaceId,
@@ -200,14 +202,32 @@ taskRouter.delete('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Re
   }
 }));
 
+const taskRequestSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required.'),
+  description: z.string().trim().min(1, 'Description is required.'),
+  teamId: z.string().nullable().optional(),
+  projectId: z.string().nullable().optional(),
+  reason: z.string().nullable().optional(),
+  priority: z.enum(['P0', 'P1', 'P2']).optional().default('P2')
+});
+
 taskRouter.post('/request', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  const { title, description, teamId, projectId, reason } = req.body;
-  if (!title || !description) {
-    res.status(400).json({ error: 'Title and description are required.' });
+  const parseResult = taskRequestSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    res.status(400).json({ error: parseResult.error.errors[0].message });
     return;
   }
+
+  const { title, description, teamId, projectId, reason, priority } = parseResult.data;
   try {
-    const result = await requestNewTask(req.user!.id, { title, description, teamId, projectId, reason });
+    const result = await requestNewTask(req.user!.id, {
+      title,
+      description,
+      teamId,
+      projectId,
+      reason,
+      priority
+    });
     res.status(201).json(result);
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });

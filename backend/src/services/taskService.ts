@@ -51,6 +51,7 @@ export function getTasks(
     ownerId?: string;
     reviewerId?: string;
     priority?: string;
+    tag?: string;
     search?: string;
     projectId?: string;
     workspaceId?: string;
@@ -108,10 +109,18 @@ export function getTasks(
     conditions.push('t.project_id = ?');
     params.push(filters.projectId);
   }
+  if (filters.tag) {
+    conditions.push(
+      "(t.tags_json IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE value = ?))"
+    );
+    params.push(filters.tag);
+  }
   if (filters.search) {
-    conditions.push('(t.title LIKE ? OR t.description LIKE ? OR t.id LIKE ?)');
+    conditions.push(
+      '(t.title LIKE ? OR t.description LIKE ? OR t.id LIKE ? OR EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE LOWER(value) LIKE LOWER(?)))'
+    );
     const searchTerm = `%${filters.search}%`;
-    params.push(searchTerm, searchTerm, searchTerm);
+    params.push(searchTerm, searchTerm, searchTerm, searchTerm);
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -912,6 +921,20 @@ export async function requestDeadlineExtension(
 /**
  * Request a new task assignment (Permitted for developers to request work from their Team Manager)
  */
+export interface TaskRequestRecord {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  team_id: string | null;
+  requester_id: string;
+  title: string;
+  description: string;
+  reason: string | null;
+  priority: Priority;
+  status: string;
+  created_at: string;
+}
+
 export async function requestNewTask(
   actorId: string,
   data: {
@@ -920,11 +943,45 @@ export async function requestNewTask(
     teamId?: string | null;
     projectId?: string | null;
     reason?: string | null;
+    priority?: Priority | null;
   },
   db = getDb()
-): Promise<{ success: boolean; message: string }> {
-  const user = db.prepare('SELECT display_name FROM users WHERE id = ?').get(actorId) as any;
+): Promise<{ success: boolean; message: string; request: TaskRequestRecord }> {
+  const user = db.prepare('SELECT display_name, workspace_id FROM users WHERE id = ?').get(actorId) as any;
   const userName = user?.display_name || 'Developer';
+  const priority: Priority = data.priority || 'P2';
+  const request: TaskRequestRecord = {
+    id: `treq_${Date.now()}_${uuidv4().slice(0, 8)}`,
+    workspace_id: user?.workspace_id || 'ws_cindermarch',
+    project_id: data.projectId || null,
+    team_id: data.teamId || null,
+    requester_id: actorId,
+    title: data.title,
+    description: data.description,
+    reason: data.reason || null,
+    priority,
+    status: 'pending',
+    created_at: new Date().toISOString()
+  };
+
+  db.prepare(`
+    INSERT INTO task_requests (
+      id, workspace_id, project_id, team_id, requester_id,
+      title, description, reason, priority, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    request.id,
+    request.workspace_id,
+    request.project_id,
+    request.team_id,
+    request.requester_id,
+    request.title,
+    request.description,
+    request.reason,
+    request.priority,
+    request.status,
+    request.created_at
+  );
 
   await recordActivity(
     actorId,
@@ -933,7 +990,15 @@ export async function requestNewTask(
     null,
     data.title,
     'application',
-    { title: data.title, description: data.description, teamId: data.teamId, projectId: data.projectId, reason: data.reason },
+    {
+      requestId: request.id,
+      title: data.title,
+      description: data.description,
+      teamId: data.teamId,
+      projectId: data.projectId,
+      reason: data.reason,
+      priority
+    },
     db
   );
 
@@ -944,7 +1009,7 @@ export async function requestNewTask(
         team.manager_id,
         'task_assigned',
         'New Task Assignment Request',
-        `${userName} requested a task assignment in ${team.name}: "${data.title}"`,
+        `${userName} requested a ${priority} task assignment in ${team.name}: "${data.title}"`,
         null,
         db
       );
@@ -953,6 +1018,7 @@ export async function requestNewTask(
 
   return {
     success: true,
-    message: 'Task assignment request submitted to team leadership.'
+    message: 'Task assignment request submitted to team leadership.',
+    request
   };
 }

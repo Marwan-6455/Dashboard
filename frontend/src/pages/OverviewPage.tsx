@@ -32,6 +32,7 @@ import { PriorityBadge } from '../components/PriorityBadge.js';
 import { RequestTaskModal } from '../components/RequestTaskModal.js';
 import { useAuth } from '../context/AuthContext.js';
 import { apiRequest } from '../api/client.js';
+import { getRelativeDeadline, formatStudioDate } from '../utils/studioDateTime.js';
 
 interface OverviewPageProps {
   onNavigate: (page: string, params?: any) => void;
@@ -108,31 +109,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onOpenNe
   useEffect(() => {
     loadData();
   }, []);
-
-  const getRelativeDeadline = (deadlineStr: string) => {
-    const now = new Date().getTime();
-    const due = new Date(deadlineStr).getTime();
-    const diffHours = Math.round((due - now) / (1000 * 60 * 60));
-
-    if (diffHours < 0) {
-      const overdueDays = Math.abs(Math.floor(diffHours / 24));
-      return {
-        label: overdueDays === 0 ? `${Math.abs(diffHours)}h overdue` : `${overdueDays}d overdue`,
-        severity: 'critical' as const
-      };
-    }
-    if (diffHours <= 24) {
-      return {
-        label: diffHours === 0 ? 'Due now' : `Due in ${diffHours}h`,
-        severity: 'warning' as const
-      };
-    }
-    const days = Math.round(diffHours / 24);
-    return {
-      label: `Due in ${days}d`,
-      severity: 'normal' as const
-    };
-  };
 
   if (isLoading) {
     return (
@@ -975,7 +951,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ onNavigate, onOpenNe
                           </div>
                         )}
                         <div className="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          {effectiveDate ? new Date(effectiveDate).toLocaleDateString() : '—'}
+                          {effectiveDate ? formatStudioDate(effectiveDate) : '—'}
                         </div>
                       </div>
                     </div>
