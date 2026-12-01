@@ -60,7 +60,14 @@ export interface WorkspaceInvitation {
 export interface NotificationItem {
   id: string;
   user_id: string;
-  type: 'task_assigned' | 'review_requested' | 'review_decision' | 'task_completed' | 'comment_added' | 'overdue_warning';
+  type:
+    | 'task_assigned'
+    | 'review_requested'
+    | 'review_decision'
+    | 'task_completed'
+    | 'comment_added'
+    | 'overdue_warning'
+    | 'deadline_warning';
   title: string;
   message: string;
   related_task_id: string | null;

@@ -5,6 +5,7 @@ import { assertAuthEnvironment } from './auth/accessJwt.js';
 import { getDb } from './db/connection.js';
 import { runMigrations } from './db/migrations.js';
 import { seedDatabase } from './db/seed.js';
+import { startReminderWorker } from './services/reminderWorker.js';
 import { startDeadlineStrikeWorker } from './services/strikeWorker.js';
 
 const PORT = process.env.PORT || 3001;
@@ -23,6 +24,9 @@ async function bootstrap() {
 
   // Start background deadline evaluator worker
   await startDeadlineStrikeWorker(60000);
+
+  // Start background in-app reminder delivery worker
+  startReminderWorker(60000);
 
   app.listen(PORT, () => {
     console.log(`====================================================`);
