@@ -28,7 +28,7 @@ interface ZonedParts {
   second: number;
 }
 
-interface CalendarDate {
+export interface CalendarDate {
   year: number;
   month: number;
   day: number;
@@ -71,11 +71,16 @@ function getTimeZoneOffsetMs(date: Date, timeZone: string): number {
   return wallClockAsUtc - actualUtc;
 }
 
-// Converts a local calendar midnight in the given time zone to its UTC instant.
+// Converts a local calendar date and time in the given time zone to its UTC instant.
 // The offset is recalculated at each candidate instant so DST switches are
 // handled without hard-coding a fixed offset.
-function zonedMidnightToUtc(date: CalendarDate, timeZone: string): Date {
-  const wallClockAsUtc = Date.UTC(date.year, date.month - 1, date.day, 0, 0, 0);
+export function zonedTimeToUtc(
+  date: CalendarDate,
+  hour: number,
+  minute: number,
+  timeZone: string
+): Date {
+  const wallClockAsUtc = Date.UTC(date.year, date.month - 1, date.day, hour, minute, 0);
   let candidate = wallClockAsUtc;
 
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -88,6 +93,10 @@ function zonedMidnightToUtc(date: CalendarDate, timeZone: string): Date {
   }
 
   return new Date(candidate);
+}
+
+function zonedMidnightToUtc(date: CalendarDate, timeZone: string): Date {
+  return zonedTimeToUtc(date, 0, 0, timeZone);
 }
 
 function addCalendarDays(date: CalendarDate, days: number): CalendarDate {

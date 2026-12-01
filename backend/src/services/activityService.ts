@@ -27,12 +27,12 @@ export function buildActivityStatement(params: ActivityParams): DbBatchStatement
   `,
     params: [
       eventId,
-      params.actorId || null,
+      params.actorId ?? null,
       params.action,
-      params.relatedTaskId || null,
+      params.relatedTaskId ?? null,
       params.previousValue ?? null,
       params.newValue ?? null,
-      params.source || 'application',
+      params.source ?? 'application',
       metadataJson,
       now
     ]
@@ -75,23 +75,23 @@ export async function recordActivity(
   let db: Db;
 
   if (typeof actorIdOrOptions === 'object' && actorIdOrOptions !== null) {
-    actorId = actorIdOrOptions.actorId || null;
+    actorId = actorIdOrOptions.actorId ?? null;
     action = actorIdOrOptions.action;
-    taskId = actorIdOrOptions.relatedTaskId || null;
-    prevVal = actorIdOrOptions.previousValue || null;
-    newVal = actorIdOrOptions.newValue || null;
-    src = actorIdOrOptions.source || 'application';
-    meta = actorIdOrOptions.metadata || null;
-    db = asDb((actionOrDb as Db | DatabaseSync) || getDb());
+    taskId = actorIdOrOptions.relatedTaskId ?? null;
+    prevVal = actorIdOrOptions.previousValue ?? null;
+    newVal = actorIdOrOptions.newValue ?? null;
+    src = actorIdOrOptions.source ?? 'application';
+    meta = actorIdOrOptions.metadata ?? null;
+    db = asDb((actionOrDb as Db | DatabaseSync) ?? getDb());
   } else {
     actorId = actorIdOrOptions;
-    action = (actionOrDb as string) || '';
-    taskId = relatedTaskId || null;
+    action = (actionOrDb as string) ?? '';
+    taskId = relatedTaskId ?? null;
     prevVal = previousValue;
     newVal = newValue;
     src = source;
     meta = metadata;
-    db = asDb(dbPassed || getDb());
+    db = asDb(dbPassed ?? getDb());
   }
 
   const built = buildActivityStatement({

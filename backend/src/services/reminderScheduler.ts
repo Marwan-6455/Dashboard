@@ -4,6 +4,7 @@ import { getDb } from '../db/connection.js';
 import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
 import { ScheduledReminder, ScheduledReminderType } from '../types/index.js';
+import { zonedTimeToUtc } from '../utils/deadlineWindows.js';
 
 /**
  * Standard Studio Timezone: Africa/Cairo (UTC+2 / UTC+3)
@@ -23,7 +24,7 @@ const DEADLINE_REMINDER_TYPES: ReadonlyArray<ScheduledReminderType> = DEADLINE_R
  * Parse a deadline string (YYYY-MM-DD or ISO) into a Date object.
  * If date only, sets deadline to 18:00 (studio end of workday) in the configured timezone.
  */
-export function parseDeadline(deadlineStr: string, _timezone = DEFAULT_STUDIO_TIMEZONE): Date {
+export function parseDeadline(deadlineStr: string, timezone = DEFAULT_STUDIO_TIMEZONE): Date {
   if (!deadlineStr) throw new Error('Deadline string cannot be empty.');
 
   // If it's already an ISO timestamp with time
@@ -35,10 +36,29 @@ export function parseDeadline(deadlineStr: string, _timezone = DEFAULT_STUDIO_TI
   // If it's YYYY-MM-DD
   const dateMatch = deadlineStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (dateMatch) {
-    const [_, year, month, day] = dateMatch;
-    // Set to 18:00:00 Cairo time (approx UTC+2: 16:00 UTC)
-    const isoString = `${year}-${month}-${day}T16:00:00.000Z`;
-    return new Date(isoString);
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() + 1 !== month ||
+      check.getUTCDate() !== day
+    ) {
+      throw new Error(`Invalid deadline date format: ${deadlineStr}`);
+    }
+
+    const requestedZone = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : DEFAULT_STUDIO_TIMEZONE;
+    let safeZone = DEFAULT_STUDIO_TIMEZONE;
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: requestedZone });
+      safeZone = requestedZone;
+    } catch {
+      safeZone = DEFAULT_STUDIO_TIMEZONE;
+    }
+
+    return zonedTimeToUtc({ year, month, day }, 18, 0, safeZone);
   }
 
   const parsed = new Date(deadlineStr);

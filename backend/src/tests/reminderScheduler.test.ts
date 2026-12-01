@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from '../db/migrations.js';
 import { setDbForTesting } from '../db/connection.js';
-import { scheduleTaskReminders } from '../services/reminderScheduler.js';
+import { scheduleTaskReminders, parseDeadline } from '../services/reminderScheduler.js';
+import { recordActivity } from '../services/activityService.js';
 
 const WS = 'ws_cindermarch';
 const NOW = '2026-11-01T10:00:00.000Z';
@@ -82,5 +83,44 @@ describe('ReminderScheduler.scheduleTaskReminders', () => {
       .all() as Array<{ id: string; status: string }>;
     expect(task2Pending).toHaveLength(4);
     expect(task2Pending.map((r) => r.id).sort()).toEqual(otherScheduled.map((r) => r.id).sort());
+  });
+
+  it('parseDeadline resolves Cairo 18:00 across winter, summer, DST transitions, invalid dates, and invalid timezones', () => {
+    expect(parseDeadline('2026-01-15').toISOString()).toBe('2026-01-15T16:00:00.000Z');
+    expect(parseDeadline('2026-07-15').toISOString()).toBe('2026-07-15T15:00:00.000Z');
+    expect(parseDeadline('2026-04-23').toISOString()).toBe('2026-04-23T16:00:00.000Z');
+    expect(parseDeadline('2026-04-24').toISOString()).toBe('2026-04-24T15:00:00.000Z');
+    expect(parseDeadline('2026-10-29').toISOString()).toBe('2026-10-29T15:00:00.000Z');
+    expect(parseDeadline('2026-10-30').toISOString()).toBe('2026-10-30T16:00:00.000Z');
+
+    expect(() => parseDeadline('2026-02-31')).toThrow(/Invalid deadline date format/);
+    expect(parseDeadline('2026-07-15', 'Invalid/Zone').toISOString()).toBe('2026-07-15T15:00:00.000Z');
+  });
+
+  it('recordActivity preserves falsy string values "" and "0" for newValue and previousValue', async () => {
+    const emptyAct = await recordActivity(
+      {
+        actorId: 'usr_owner',
+        action: 'field_cleared',
+        relatedTaskId: 'TASK-1',
+        previousValue: '0',
+        newValue: '',
+        source: 'application'
+      },
+      db
+    );
+    const zeroAct = await recordActivity('usr_owner', 'counter_reset', 'TASK-1', '', '0', 'application', null, db);
+
+    const emptyRow = db
+      .prepare('SELECT previous_value, new_value FROM activity_events WHERE id = ?')
+      .get(emptyAct.id) as { previous_value: string | null; new_value: string | null };
+    expect(emptyRow.previous_value).toBe('0');
+    expect(emptyRow.new_value).toBe('');
+
+    const zeroRow = db
+      .prepare('SELECT previous_value, new_value FROM activity_events WHERE id = ?')
+      .get(zeroAct.id) as { previous_value: string | null; new_value: string | null };
+    expect(zeroRow.previous_value).toBe('');
+    expect(zeroRow.new_value).toBe('0');
   });
 });
