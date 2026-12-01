@@ -151,4 +151,24 @@ describe('Async Db conversion: adminService, statsService, strikeWorker', () => 
     releaseSecond();
     await tick2;
   });
+
+  it('runStrikeTick wraps a raw DatabaseSync as a Db and passes an injected Db instance unchanged', async () => {
+    const rawEvaluate = vi.fn().mockResolvedValue([]);
+    await runStrikeTick({ workspaceId: 'ws_cindermarch', db, evaluate: rawEvaluate });
+
+    expect(rawEvaluate).toHaveBeenCalledTimes(1);
+    const passedFromRaw = rawEvaluate.mock.calls[0][1];
+    expect(typeof passedFromRaw.get).toBe('function');
+    expect(typeof passedFromRaw.all).toBe('function');
+    expect(typeof passedFromRaw.run).toBe('function');
+    expect(typeof passedFromRaw.exec).toBe('function');
+    expect(typeof passedFromRaw.batch).toBe('function');
+
+    const wrapped = new SqliteDb(db);
+    const dbEvaluate = vi.fn().mockResolvedValue([]);
+    await runStrikeTick({ workspaceId: 'ws_cindermarch', db: wrapped, evaluate: dbEvaluate });
+
+    expect(dbEvaluate).toHaveBeenCalledTimes(1);
+    expect(dbEvaluate.mock.calls[0][1]).toBe(wrapped);
+  });
 });

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
 import type { Db } from '../db/db.js';
-import { unwrapRaw } from '../db/sqliteDb.js';
+import { asDb } from '../db/sqliteDb.js';
 import { evaluateOverdueDeadlines } from './strikeService.js';
 
 export const DEFAULT_STALE_TICK_MS = 5 * 60 * 1000;
@@ -9,7 +9,7 @@ export const DEFAULT_STALE_TICK_MS = 5 * 60 * 1000;
 export interface StrikeTickDeps {
   workspaceId?: string;
   db?: Db | DatabaseSync;
-  evaluate?: (workspaceId: string, db: DatabaseSync) => Promise<unknown[]>;
+  evaluate?: (workspaceId: string, db: Db) => Promise<unknown[]>;
   staleAfterMs?: number;
 }
 
@@ -39,7 +39,7 @@ export async function runStrikeTick(deps: StrikeTickDeps = {}): Promise<void> {
 
   try {
     const workspaceId = deps.workspaceId ?? 'ws_cindermarch';
-    const db = unwrapRaw(deps.db ?? getDb());
+    const db = asDb(deps.db ?? getDb());
     const evaluate = deps.evaluate ?? evaluateOverdueDeadlines;
     const issued = await evaluate(workspaceId, db);
     if (issued.length > 0) {
