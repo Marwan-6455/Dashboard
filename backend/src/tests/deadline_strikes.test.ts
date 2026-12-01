@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { DatabaseSync } from 'node:sqlite';
 import { app } from '../app.js';
@@ -770,6 +770,72 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
 
       const exc = await excuseStrike('str_disp_exc', 'usr_lead', 'Excused disputed', testDb);
       expect(exc.strike.status).toBe('excused');
+    });
+
+    it('evaluateOverdueDeadlines atomically rolls back a failed task batch while still issuing strikes for other qualifying tasks', async () => {
+      const failTask = await createTask(
+        { title: 'Fail Batch Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-10-01T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      const okTask = await createTask(
+        { title: 'Ok Batch Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_joe', priority: 'P1', deadline: '2026-10-01T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+
+      const realDb = asDb(testDb);
+      let batchCalls = 0;
+      const failFirstBatchDb: Db = {
+        get: (sql, params) => realDb.get(sql, params),
+        all: (sql, params) => realDb.all(sql, params),
+        run: (sql, params) => realDb.run(sql, params),
+        exec: (sql) => realDb.exec(sql),
+        batch: (statements) => {
+          batchCalls += 1;
+          if (batchCalls === 1) {
+            const mutated = statements.map((stmt, idx) =>
+              idx === statements.length - 1
+                ? { sql: 'INSERT INTO strike_threshold_notifications (nonexistent_col) VALUES (?)', params: ['boom'] }
+                : stmt
+            );
+            return realDb.batch(mutated);
+          }
+          return realDb.batch(statements);
+        }
+      };
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const issued = await evaluateOverdueDeadlines('ws_cindermarch', failFirstBatchDb, new Date('2026-10-05T12:00:00Z'));
+        expect(issued).toHaveLength(1);
+        expect(issued[0].task_id).toBe(okTask.id);
+      } finally {
+        warnSpy.mockRestore();
+      }
+
+      expect((testDb.prepare('SELECT COUNT(*) as c FROM strikes WHERE task_id = ?').get(failTask.id) as any).c).toBe(0);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action = 'strike_issued' AND related_task_id = ?").get(failTask.id) as any).c).toBe(0);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = 'usr_yehia' AND type = 'overdue_warning'").get() as any).c).toBe(0);
+
+      expect((testDb.prepare('SELECT COUNT(*) as c FROM strikes WHERE task_id = ?').get(okTask.id) as any).c).toBe(1);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action = 'strike_issued' AND related_task_id = ?").get(okTask.id) as any).c).toBe(1);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = 'usr_joe' AND type = 'overdue_warning'").get() as any).c).toBe(1);
+    });
+
+    it('evaluateOverdueDeadlines interprets date-only deadline as 18:00 Cairo plus grace', async () => {
+      // 2026-01-15 in Cairo (UTC+2) -> 18:00 Cairo = 2026-01-15T16:00:00Z; + 24h grace = 2026-01-16T16:00:00Z
+      await createTask(
+        { title: 'Date-only Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-01-15' },
+        'usr_lead',
+        testDb
+      );
+
+      const beforeGrace = await evaluateOverdueDeadlines('ws_cindermarch', testDb, new Date('2026-01-16T15:59:59Z'));
+      expect(beforeGrace).toHaveLength(0);
+
+      const afterGrace = await evaluateOverdueDeadlines('ws_cindermarch', testDb, new Date('2026-01-16T16:00:01Z'));
+      expect(afterGrace).toHaveLength(1);
     });
   });
 });

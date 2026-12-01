@@ -1,11 +1,11 @@
 import { v4 as uuidv4 } from 'uuid';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
 import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
 import { parseDeadline } from './reminderScheduler.js';
-import { createNotification, buildNotificationStatement } from './notificationService.js';
-import { recordActivity, buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
+import { buildNotificationStatement } from './notificationService.js';
+import { buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
 import {
   Strike,
   StrikePolicy,
@@ -322,9 +322,10 @@ export async function suspendMember(
  */
 export async function evaluateOverdueDeadlines(
   workspaceId = 'ws_cindermarch',
-  db = getDb(),
+  dbInput: Db | DatabaseSync = getDb(),
   referenceTime = new Date()
 ): Promise<Strike[]> {
+  const db = asDb(dbInput);
   const policy = await getStrikePolicy(workspaceId, db);
   const nowMs = referenceTime.getTime();
   const gracePeriodMs = policy.grace_period_hours * 60 * 60 * 1000;
@@ -346,7 +347,7 @@ export async function evaluateOverdueDeadlines(
       AND (t.deadline IS NOT NULL OR t.extended_deadline IS NOT NULL)
   `;
 
-  const tasks = db.prepare(query).all(workspaceId) as any[];
+  const tasks = await db.all<any>(query, [workspaceId]);
   const newlyIssued: Strike[] = [];
 
   for (const t of tasks) {
@@ -368,7 +369,10 @@ export async function evaluateOverdueDeadlines(
 
     // Check idempotency: Has a strike already been issued for this task + deadline?
     const idempotencyKey = `${workspaceId}:${t.id}:${effectiveDeadline}`;
-    const existing = db.prepare('SELECT id FROM strikes WHERE idempotency_key = ?').get(idempotencyKey);
+    const existing = await db.get<{ id: string }>(
+      'SELECT id FROM strikes WHERE idempotency_key = ?',
+      [idempotencyKey]
+    );
     if (existing) {
       // Exactly one strike for a qualifying missed deadline (not once per day)
       continue;
@@ -394,27 +398,61 @@ export async function evaluateOverdueDeadlines(
       extendedDeadline: t.extended_deadline
     });
 
-    try {
-      db.prepare(`
-        INSERT INTO strikes (
-          id, workspace_id, user_id, task_id, applicable_deadline,
-          detected_at, reason, status, evidence_references, notification_history_json,
-          policy_snapshot_json, idempotency_key, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, '[]', ?, ?, ?, ?)
-      `).run(
-        strikeId,
+    const priorActive = await calculateActiveStrikes(workspaceId, t.owner_id, db);
+    const newActive = priorActive + 1;
+
+    const statements: DbBatchStatement[] = [
+      {
+        sql: `
+          INSERT INTO strikes (
+            id, workspace_id, user_id, task_id, applicable_deadline,
+            detected_at, reason, status, evidence_references, notification_history_json,
+            policy_snapshot_json, idempotency_key, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, '[]', ?, ?, ?, ?)
+        `,
+        params: [
+          strikeId,
+          workspaceId,
+          t.owner_id,
+          t.id,
+          effectiveDeadline,
+          nowIso,
+          reason,
+          evidence,
+          snapshot,
+          idempotencyKey,
+          nowIso,
+          nowIso
+        ]
+      },
+      buildActivityStatement({
+        actorId: t.owner_id,
+        action: 'strike_issued',
+        relatedTaskId: t.id,
+        newValue: `Strike issued for task ${t.id} (${effectiveDeadline})`,
+        source: 'application',
+        metadata: {
+          strikeId,
+          workspaceId,
+          effectiveDeadline
+        }
+      }),
+      ...buildThresholdNotificationStatements(workspaceId, t.owner_id, newActive, strikeId, policy, nowIso)
+    ];
+
+    if (newActive >= policy.strike_threshold) {
+      const { statements: suspendStmts } = buildSuspendStatements(
         workspaceId,
         t.owner_id,
-        t.id,
-        effectiveDeadline,
-        nowIso,
-        reason,
-        evidence,
-        snapshot,
-        idempotencyKey,
-        nowIso,
+        `Automatic suspension: reached ${newActive} active strikes (threshold: ${policy.strike_threshold}) under Cindermarch deadline policy.`,
+        newActive,
         nowIso
       );
+      statements.push(...suspendStmts);
+    }
+
+    try {
+      await db.batch(statements);
 
       const createdStrike: Strike = {
         id: strikeId,
@@ -434,36 +472,6 @@ export async function evaluateOverdueDeadlines(
       };
 
       newlyIssued.push(createdStrike);
-
-      // Record activity
-      await recordActivity({
-        actorId: t.owner_id,
-        action: 'strike_issued',
-        relatedTaskId: t.id,
-        newValue: `Strike issued for task ${t.id} (${effectiveDeadline})`,
-        source: 'application',
-        metadata: {
-          strikeId,
-          workspaceId,
-          effectiveDeadline
-        }
-      }, db);
-
-      // Compute updated active strikes
-      const currentActive = await calculateActiveStrikes(workspaceId, t.owner_id, db);
-
-      // Send threshold notifications (1..4)
-      await sendThresholdNotification(workspaceId, t.owner_id, currentActive, strikeId, policy, db);
-
-      // Automatic suspension check: 5 qualifying strikes
-      if (currentActive >= policy.strike_threshold) {
-        await suspendMember(
-          workspaceId,
-          t.owner_id,
-          `Automatic suspension: reached ${currentActive} active strikes (threshold: ${policy.strike_threshold}) under Cindermarch deadline policy.`,
-          db
-        );
-      }
     } catch (err: any) {
       // Ignore if concurrent worker inserted
       console.warn(`[Strikes] Could not insert strike for ${idempotencyKey}:`, err.message);
