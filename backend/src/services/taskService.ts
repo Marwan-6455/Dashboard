@@ -2,7 +2,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
 import { Priority, Task, TaskStatus } from '../types/index.js';
 import { evaluateCompletionGates } from './gateService.js';
-import { recordActivity } from './activityService.js';
+import { recordActivity, buildActivityStatement } from './activityService.js';
+import { asDb } from '../db/sqliteDb.js';
 import { createNotification } from './notificationService.js';
 import { scheduleTaskReminders, cancelTaskReminders } from './reminderScheduler.js';
 import { TaskAuthService, assertActiveMember } from './taskAuthService.js';
@@ -111,13 +112,13 @@ export function getTasks(
   }
   if (filters.tag) {
     conditions.push(
-      "(t.tags_json IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE value = ?))"
+      "(t.tags_json IS NOT NULL AND json_valid(t.tags_json) AND EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE value = ?))"
     );
     params.push(filters.tag);
   }
   if (filters.search) {
     conditions.push(
-      '(t.title LIKE ? OR t.description LIKE ? OR t.id LIKE ? OR EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE LOWER(value) LIKE LOWER(?)))'
+      '(t.title LIKE ? OR t.description LIKE ? OR t.id LIKE ? OR (t.tags_json IS NOT NULL AND json_valid(t.tags_json) AND EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE LOWER(value) LIKE LOWER(?))))'
     );
     const searchTerm = `%${filters.search}%`;
     params.push(searchTerm, searchTerm, searchTerm, searchTerm);
@@ -945,14 +946,73 @@ export async function requestNewTask(
     reason?: string | null;
     priority?: Priority | null;
   },
-  db = getDb()
+  dbInput = getDb()
 ): Promise<{ success: boolean; message: string; request: TaskRequestRecord }> {
-  const user = db.prepare('SELECT display_name, workspace_id FROM users WHERE id = ?').get(actorId) as any;
-  const userName = user?.display_name || 'Developer';
+  const db = asDb(dbInput);
+
+  const user = await db.get<{ display_name: string | null; workspace_id: string | null }>(
+    'SELECT display_name, workspace_id FROM users WHERE id = ?',
+    [actorId]
+  );
+  if (!user) {
+    const err: any = new Error('Access denied: You are not an active member of this workspace.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  // The workspace always comes from the authenticated actor, never the client.
+  const workspaceId = user.workspace_id || 'ws_cindermarch';
+  const perms = await TaskAuthService.getPermissions(actorId, workspaceId, db);
+  assertActiveMember(perms);
+
+  const userName = user.display_name || 'Developer';
   const priority: Priority = data.priority || 'P2';
+
+  let teamName: string | null = null;
+  let managerId: string | null = null;
+
+  if (data.teamId) {
+    const team = await db.get<{
+      id: string;
+      name: string;
+      manager_id: string | null;
+      workspace_id: string | null;
+      project_id: string | null;
+    }>('SELECT id, name, manager_id, workspace_id, project_id FROM teams WHERE id = ?', [data.teamId]);
+
+    // Missing teams and teams in another workspace share the same generic
+    // response so cross-workspace record existence is never revealed.
+    if (!team || (team.workspace_id || 'ws_cindermarch') !== workspaceId) {
+      const err: any = new Error('Access denied: Invalid team or project scope for this workspace.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (data.projectId && team.project_id && team.project_id !== data.projectId) {
+      const err: any = new Error('The selected team does not belong to the selected project.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    teamName = team.name;
+    managerId = team.manager_id;
+  }
+
+  if (data.projectId) {
+    const project = await db.get<{ id: string; workspace_id: string | null }>(
+      'SELECT id, workspace_id FROM projects WHERE id = ?',
+      [data.projectId]
+    );
+    if (!project || (project.workspace_id || 'ws_cindermarch') !== workspaceId) {
+      const err: any = new Error('Access denied: Invalid team or project scope for this workspace.');
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
   const request: TaskRequestRecord = {
     id: `treq_${Date.now()}_${uuidv4().slice(0, 8)}`,
-    workspace_id: user?.workspace_id || 'ws_cindermarch',
+    workspace_id: workspaceId,
     project_id: data.projectId || null,
     team_id: data.teamId || null,
     requester_id: actorId,
@@ -964,54 +1024,66 @@ export async function requestNewTask(
     created_at: new Date().toISOString()
   };
 
-  db.prepare(`
-    INSERT INTO task_requests (
-      id, workspace_id, project_id, team_id, requester_id,
-      title, description, reason, priority, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    request.id,
-    request.workspace_id,
-    request.project_id,
-    request.team_id,
-    request.requester_id,
-    request.title,
-    request.description,
-    request.reason,
-    request.priority,
-    request.status,
-    request.created_at
-  );
-
-  await recordActivity(
-    actorId,
-    'task_assignment_requested',
-    null,
-    null,
-    data.title,
-    'application',
+  // The request and its activity record are committed together, so a failed
+  // activity insert never leaves an orphaned request behind.
+  await db.batch([
     {
-      requestId: request.id,
-      title: data.title,
-      description: data.description,
-      teamId: data.teamId,
-      projectId: data.projectId,
-      reason: data.reason,
-      priority
+      sql: `
+        INSERT INTO task_requests (
+          id, workspace_id, project_id, team_id, requester_id,
+          title, description, reason, priority, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      params: [
+        request.id,
+        request.workspace_id,
+        request.project_id,
+        request.team_id,
+        request.requester_id,
+        request.title,
+        request.description,
+        request.reason,
+        request.priority,
+        request.status,
+        request.created_at
+      ]
     },
-    db
-  );
+    buildActivityStatement({
+      actorId,
+      action: 'task_assignment_requested',
+      relatedTaskId: null,
+      previousValue: null,
+      newValue: data.title,
+      source: 'application',
+      metadata: {
+        requestId: request.id,
+        title: data.title,
+        description: data.description,
+        teamId: data.teamId || null,
+        projectId: data.projectId || null,
+        reason: data.reason || null,
+        priority
+      }
+    })
+  ]);
 
-  if (data.teamId) {
-    const team = db.prepare('SELECT manager_id, name FROM teams WHERE id = ?').get(data.teamId) as any;
-    if (team?.manager_id) {
+  // Notify only after the transaction commits, and never fail the request
+  // because best-effort notification delivery failed.
+  if (managerId) {
+    try {
       await createNotification(
-        team.manager_id,
+        managerId,
         'task_assigned',
         'New Task Assignment Request',
-        `${userName} requested a ${priority} task assignment in ${team.name}: "${data.title}"`,
+        `${userName} requested a ${priority} task assignment in ${teamName}: "${data.title}"`,
         null,
         db
+      );
+    } catch (notifyErr: any) {
+      console.error(
+        '[TaskRequest] Notification delivery failed:',
+        notifyErr?.name || 'Error',
+        notifyErr?.message || String(notifyErr)
       );
     }
   }
@@ -1021,4 +1093,46 @@ export async function requestNewTask(
     message: 'Task assignment request submitted to team leadership.',
     request
   };
+}
+
+export interface TaskRequestListItem extends TaskRequestRecord {
+  requester_name: string | null;
+  requester_username: string | null;
+  team_name: string | null;
+  project_name: string | null;
+}
+
+/**
+ * Read-only leadership view of persisted task requests, scoped to a workspace.
+ */
+export async function getTaskRequests(
+  workspaceId: string,
+  dbInput = getDb()
+): Promise<TaskRequestListItem[]> {
+  const db = asDb(dbInput);
+
+  return await db.all<TaskRequestListItem>(`
+    SELECT
+      tr.id,
+      tr.workspace_id,
+      tr.project_id,
+      tr.team_id,
+      tr.requester_id,
+      tr.title,
+      tr.description,
+      tr.reason,
+      tr.priority,
+      tr.status,
+      tr.created_at,
+      u.display_name AS requester_name,
+      u.username AS requester_username,
+      tm.name AS team_name,
+      p.name AS project_name
+    FROM task_requests tr
+    LEFT JOIN users u ON tr.requester_id = u.id
+    LEFT JOIN teams tm ON tr.team_id = tm.id
+    LEFT JOIN projects p ON tr.project_id = p.id
+    WHERE tr.workspace_id = ?
+    ORDER BY tr.created_at DESC, tr.id DESC
+  `, [workspaceId]);
 }

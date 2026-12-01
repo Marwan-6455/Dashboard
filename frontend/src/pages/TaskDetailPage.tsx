@@ -40,7 +40,8 @@ import {
   utcIsoToStudioDatetimeLocal,
   formatStudioDateTime,
   formatStudioDate,
-  getRelativeDeadline
+  getRelativeDeadline,
+  getEffectiveDeadline
 } from '../utils/studioDateTime.js';
 
 interface TaskDetailPageProps {
@@ -304,7 +305,7 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
   const isOwner = !!(user && task.owner_id === user.id);
   const isReviewer = !!(user && task.reviewer_id === user.id);
   const hasPendingReview = task.reviews?.some((r) => r.decision === 'Pending');
-  const effectiveDeadline = task.extended_deadline || task.deadline;
+  const effectiveDeadline = getEffectiveDeadline(task);
   const relativeDeadline =
     effectiveDeadline && task.status !== 'Verified Complete'
       ? getRelativeDeadline(effectiveDeadline)
@@ -881,7 +882,7 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                   <span style={{ color: 'var(--text-secondary)' }}>Target Milestone:</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <strong className="mono">
-                      {task.deadline ? formatStudioDateTime(task.deadline) : 'None scheduled'}
+                      {effectiveDeadline ? formatStudioDateTime(effectiveDeadline) : 'None scheduled'}
                     </strong>
                     {relativeDeadline && (
                       <span
@@ -900,12 +901,6 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                     )}
                   </div>
                 </div>
-                {task.extended_deadline && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--status-review)' }}>
-                    <span>Approved Extension:</span>
-                    <strong className="mono">{formatStudioDateTime(task.extended_deadline)}</strong>
-                  </div>
-                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-secondary)' }}>Disciplinary Status:</span>
                   {task.is_deadline_exempt === 1 ? (

@@ -12,7 +12,8 @@ import {
   addComment,
   deleteTask,
   requestDeadlineExtension,
-  requestNewTask
+  requestNewTask,
+  getTaskRequests
 } from '../services/taskService.js';
 import { linkChangesetToTask, recordChangeset, unlinkChangesetFromTask } from '../services/uvcsService.js';
 import { evaluateCompletionGates } from '../services/gateService.js';
@@ -66,6 +67,13 @@ taskRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response
   });
 
   res.json({ tasks });
+}));
+
+taskRouter.get('/requests', requireRole(['owner', 'super_admin', 'admin', 'team_manager']), asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  // Workspace scoping comes from the authenticated user, never from the query.
+  const workspaceId = req.user?.workspace_id || 'ws_cindermarch';
+  const requests = await getTaskRequests(workspaceId);
+  res.json({ requests });
 }));
 
 taskRouter.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {

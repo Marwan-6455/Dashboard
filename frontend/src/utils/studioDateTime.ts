@@ -66,35 +66,73 @@ export interface RelativeDeadline {
   severity: 'critical' | 'warning' | 'normal';
 }
 
+export interface DeadlineFields {
+  deadline?: string | null;
+  extended_deadline?: string | null;
+}
+
+/**
+ * The approved extension supersedes the original deadline wherever a task's
+ * effective schedule is displayed.
+ */
+export function getEffectiveDeadline(task: DeadlineFields): string | null {
+  return task.extended_deadline || task.deadline || null;
+}
+
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Human-readable span using whole units, rounded down except that a
+ * sub-minute span never renders as `0m`.
+ */
+function formatSpan(absMs: number): string {
+  if (absMs < HOUR_MS) {
+    return `${Math.max(1, Math.floor(absMs / MINUTE_MS))}m`;
+  }
+  if (absMs < DAY_MS) {
+    return `${Math.floor(absMs / HOUR_MS)}h`;
+  }
+  return `${Math.floor(absMs / DAY_MS)}d`;
+}
+
 /**
  * Describe how far a deadline is from now, e.g. `23h overdue`, `Due in 5h`.
- * Overdue hours are converted to whole days only after taking their absolute
- * value, so 23h shows hours and 30h shows one day.
+ * Severity uses exact millisecond comparisons against the reference time;
+ * rounding is applied only when producing the human-readable label.
  */
-export function getRelativeDeadline(deadlineStr: string): RelativeDeadline {
+export function getRelativeDeadline(
+  deadlineStr: string,
+  referenceTimeMs: number = Date.now()
+): RelativeDeadline {
   const due = new Date(deadlineStr).getTime();
   if (Number.isNaN(due)) {
     return { label: 'No date', severity: 'normal' };
   }
 
-  const diffHours = Math.round((due - Date.now()) / (1000 * 60 * 60));
+  const diffMs = due - referenceTimeMs;
 
-  if (diffHours < 0) {
-    const absHours = Math.abs(diffHours);
-    const overdueDays = Math.floor(absHours / 24);
+  if (diffMs < 0) {
     return {
-      label: overdueDays === 0 ? `${absHours}h overdue` : `${overdueDays}d overdue`,
+      label: `${formatSpan(Math.abs(diffMs))} overdue`,
       severity: 'critical'
     };
   }
-  if (diffHours <= 24) {
+  if (diffMs === 0) {
+    return { label: 'Due now', severity: 'warning' };
+  }
+  if (diffMs <= DAY_MS) {
     return {
-      label: diffHours === 0 ? 'Due now' : `Due in ${diffHours}h`,
+      label:
+        diffMs < HOUR_MS
+          ? `Due in ${Math.max(1, Math.floor(diffMs / MINUTE_MS))}m`
+          : `Due in ${Math.floor(diffMs / HOUR_MS)}h`,
       severity: 'warning'
     };
   }
   return {
-    label: `Due in ${Math.round(diffHours / 24)}d`,
+    label: `Due in ${Math.round(diffMs / DAY_MS)}d`,
     severity: 'normal'
   };
 }

@@ -1684,6 +1684,107 @@ export function runMigrations(db: DatabaseSync, targetVersion?: number): void {
       throw err;
     }
   }
+
+  // Migration 020: Enforce the task_requests priority CHECK constraint on
+  // installations whose table predates it (including the column-only add in
+  // migration 019). Existing rows are preserved; invalid priority values are
+  // normalized to the P2 default so the constraint can be applied safely.
+  const m20 = stmt.get('020_task_requests_priority_check');
+  if (!m20) {
+    try {
+      const table = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'task_requests'")
+        .get() as { sql: string | null } | undefined;
+
+      if (table) {
+        const cols = db.prepare('PRAGMA table_info(task_requests)').all() as any[];
+        const hasPriority = cols.some((c) => c.name === 'priority');
+        const normalizedSql = (table.sql || '').replace(/\s+/g, ' ');
+        const hasCheck =
+          /CHECK\s*\(\s*priority\s+IN\s*\(\s*'P0'\s*,\s*'P1'\s*,\s*'P2'\s*\)\s*\)/i.test(
+            normalizedSql
+          );
+
+        if (!hasPriority || !hasCheck) {
+          console.log('[Migration 020] Rebuilding task_requests with priority CHECK...');
+          const existingIndexes = db
+            .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'task_requests' AND sql IS NOT NULL")
+            .all() as Array<{ sql: string }>;
+          db.exec('PRAGMA foreign_keys = OFF;');
+          db.exec('BEGIN IMMEDIATE;');
+          try {
+            db.exec('DROP TABLE IF EXISTS task_requests_new;');
+            db.exec(`
+              CREATE TABLE task_requests_new (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+                project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                team_id TEXT REFERENCES teams(id) ON DELETE SET NULL,
+                requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                reason TEXT,
+                priority TEXT NOT NULL DEFAULT 'P2' CHECK(priority IN ('P0', 'P1', 'P2')),
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+              );
+            `);
+
+            const prioritySelect = hasPriority
+              ? "CASE WHEN priority IN ('P0', 'P1', 'P2') THEN priority ELSE 'P2' END"
+              : "'P2'";
+
+            db.exec(`
+              INSERT INTO task_requests_new (
+                id, workspace_id, project_id, team_id, requester_id,
+                title, description, reason, priority, status, created_at
+              )
+              SELECT
+                id, workspace_id, project_id, team_id, requester_id,
+                title, description, reason, ${prioritySelect}, status, created_at
+              FROM task_requests;
+            `);
+
+            db.exec('DROP TABLE task_requests;');
+            db.exec('ALTER TABLE task_requests_new RENAME TO task_requests;');
+
+            for (const index of existingIndexes) {
+              db.exec(index.sql);
+            }
+            db.exec(`
+              CREATE INDEX IF NOT EXISTS idx_task_requests_ws ON task_requests(workspace_id, status);
+              CREATE INDEX IF NOT EXISTS idx_task_requests_requester ON task_requests(requester_id);
+            `);
+
+            const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+            if (fkViolations.length > 0) {
+              throw new Error('Migration 020 would leave invalid foreign key references');
+            }
+
+            db.exec('COMMIT;');
+          } catch (err) {
+            try {
+              db.exec('ROLLBACK;');
+            } catch {
+              // ignore if no transaction is active
+            }
+            throw err;
+          } finally {
+            db.exec('PRAGMA foreign_keys = ON;');
+          }
+        }
+      }
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '020_task_requests_priority_check',
+        new Date().toISOString()
+      );
+      console.log('Migration 020 (task_requests_priority_check) applied successfully.');
+    } catch (err) {
+      console.error('Error applying migration 020:', err);
+      throw err;
+    }
+  }
 }
 
 
