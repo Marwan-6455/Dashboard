@@ -198,4 +198,110 @@ describe('Strict team-manager scoping and 403 role permission failures', () => {
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('Access denied: Admins cannot change owner, super admin or admin accounts.');
   });
+
+  it('a manager through team_members.role = manager can add and remove members on their team', async () => {
+    const addRes = await request(app)
+      .post('/api/team/team_b/members')
+      .set(devAuthHeaders('usr_mgr_only_tm_row@test.local'))
+      .send({ userId: 'usr_dev', role: 'member' });
+
+    expect(addRes.status).toBe(200);
+    expect(addRes.body.success).toBe(true);
+
+    const rowAfterAdd = db.prepare('SELECT role FROM team_members WHERE team_id = ? AND user_id = ?').get('team_b', 'usr_dev') as { role: string } | undefined;
+    expect(rowAfterAdd?.role).toBe('member');
+
+    const delRes = await request(app)
+      .delete('/api/team/team_b/members/usr_dev')
+      .set(devAuthHeaders('usr_mgr_only_tm_row@test.local'));
+
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.success).toBe(true);
+
+    const rowAfterDel = db.prepare('SELECT role FROM team_members WHERE team_id = ? AND user_id = ?').get('team_b', 'usr_dev');
+    expect(rowAfterDel).toBeUndefined();
+  });
+
+  it('a manager through team_members.role = manager cannot add or remove members on another team', async () => {
+    const addRes = await request(app)
+      .post('/api/team/team_a/members')
+      .set(devAuthHeaders('usr_mgr_only_tm_row@test.local'))
+      .send({ userId: 'usr_dev', role: 'member' });
+
+    expect(addRes.status).toBe(403);
+    expect(addRes.body.error).toBe('Only workspace admins or the team manager can assign team members.');
+
+    const delRes = await request(app)
+      .delete('/api/team/team_a/members/usr_mgr')
+      .set(devAuthHeaders('usr_mgr_only_tm_row@test.local'));
+
+    expect(delRes.status).toBe(403);
+    expect(delRes.body.error).toBe('Not authorized to remove members from this team.');
+  });
+
+  it('a suspended teams.manager_id user cannot manage members', async () => {
+    db.prepare(`
+      UPDATE workspace_members SET status = 'suspended', is_suspended = 1 WHERE workspace_id = ? AND user_id = ?
+    `).run(WS, 'usr_mgr');
+
+    const addRes = await request(app)
+      .post('/api/team/team_a/members')
+      .set(devAuthHeaders('usr_mgr@test.local'))
+      .send({ userId: 'usr_dev', role: 'member' });
+    expect(addRes.status).toBe(403);
+
+    const delRes = await request(app)
+      .delete('/api/team/team_a/members/usr_dev')
+      .set(devAuthHeaders('usr_mgr@test.local'));
+    expect(delRes.status).toBe(403);
+
+    const patchRes = await request(app)
+      .patch('/api/team/team_a')
+      .set(devAuthHeaders('usr_mgr@test.local'))
+      .send({ name: 'Renamed' });
+    expect(patchRes.status).toBe(403);
+  });
+
+  it('a manager with teams cannot create a task for a team they do not manage or a project they do not manage', async () => {
+    const wrongTeam = await TaskAuthService.verifyCanCreateTask(
+      'usr_mgr',
+      { workspaceId: WS, teamId: 'team_b', projectId: 'proj_a' },
+      db
+    );
+    expect(wrongTeam.allowed).toBe(false);
+    expect(wrongTeam.statusCode).toBe(403);
+
+    const wrongProject = await TaskAuthService.verifyCanCreateTask(
+      'usr_mgr',
+      { workspaceId: WS, teamId: 'team_a', projectId: 'proj_b' },
+      db
+    );
+    expect(wrongProject.allowed).toBe(false);
+    expect(wrongProject.statusCode).toBe(403);
+  });
+
+  it('task-without-team allows create and edit in managed project but denies delete', async () => {
+    const createNoTeam = await TaskAuthService.verifyCanCreateTask(
+      'usr_mgr',
+      { workspaceId: WS, teamId: null, projectId: 'proj_a' },
+      db
+    );
+    expect(createNoTeam.allowed).toBe(true);
+
+    const editNoTeam = await TaskAuthService.verifyCanEditTask(
+      'usr_mgr',
+      { id: 'T-NOTEAM', workspace_id: WS, team_id: null, project_id: 'proj_a', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
+      { title: 'Updated' },
+      db
+    );
+    expect(editNoTeam.allowed).toBe(true);
+
+    const deleteNoTeam = await TaskAuthService.verifyCanDeleteTask(
+      'usr_mgr',
+      { id: 'T-NOTEAM', workspace_id: WS, team_id: null, project_id: 'proj_a', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
+      db
+    );
+    expect(deleteNoTeam.allowed).toBe(false);
+    expect(deleteNoTeam.statusCode).toBe(403);
+  });
 });

@@ -4,6 +4,7 @@ import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { getEffectiveRoles } from '../services/effectiveRoles.js';
 import { isInvitableRole } from '../services/invitationService.js';
+import { TaskAuthService, assertActiveMember } from '../services/taskAuthService.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
@@ -403,7 +404,9 @@ teamRouter.post('/:id/members', asyncHandler(async (req: AuthenticatedRequest, r
   const effectiveRoles = await getEffectiveRoles(req.user!.id, workspaceId, db);
   const isOwnerOrAdmin =
     effectiveRoles.has('owner') || effectiveRoles.has('super_admin') || effectiveRoles.has('admin');
-  const isTeamManager = team.manager_id === req.user?.id;
+  const perms = await TaskAuthService.getPermissions(req.user!.id, workspaceId, db);
+  assertActiveMember(perms);
+  const isTeamManager = perms.managedTeamIds.includes(team.id);
 
   if (!isOwnerOrAdmin && !isTeamManager) {
     res.status(403).json({ error: 'Only workspace admins or the team manager can assign team members.' });
@@ -442,7 +445,9 @@ teamRouter.delete('/:id/members/:userId', asyncHandler(async (req: Authenticated
   const effectiveRoles = await getEffectiveRoles(req.user!.id, workspaceId, db);
   const isOwnerOrAdmin =
     effectiveRoles.has('owner') || effectiveRoles.has('super_admin') || effectiveRoles.has('admin');
-  const isTeamManager = team.manager_id === req.user?.id;
+  const perms = await TaskAuthService.getPermissions(req.user!.id, workspaceId, db);
+  assertActiveMember(perms);
+  const isTeamManager = perms.managedTeamIds.includes(team.id);
 
   if (!isOwnerOrAdmin && !isTeamManager && req.user?.id !== userId) {
     res.status(403).json({ error: 'Not authorized to remove members from this team.' });
@@ -471,7 +476,9 @@ teamRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Res
   // Check if team
   const team = db.prepare('SELECT * FROM teams WHERE (id = ? OR slug = ?) AND workspace_id = ?').get(targetId, targetId, workspaceId) as any;
   if (team) {
-    const isTeamManager = team.manager_id === req.user?.id;
+    const perms = await TaskAuthService.getPermissions(req.user!.id, workspaceId, db);
+    assertActiveMember(perms);
+    const isTeamManager = perms.managedTeamIds.includes(team.id);
 
     if (!isOwnerOrAdmin && !isTeamManager) {
       res.status(403).json({ error: 'Not authorized to update this team.' });
