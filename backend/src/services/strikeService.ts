@@ -1,6 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb, unwrapRaw } from '../db/sqliteDb.js';
 import { parseDeadline } from './reminderScheduler.js';
 import { createNotification } from './notificationService.js';
 import { recordActivity } from './activityService.js';
@@ -32,11 +34,16 @@ export const DEFAULT_STRIKE_POLICY: StrikePolicy = {
 /**
  * Retrieve current strike policy for workspace
  */
-export function getStrikePolicy(workspaceId = 'ws_cindermarch', db = getDb()): StrikePolicy {
+export async function getStrikePolicy(
+  workspaceId = 'ws_cindermarch',
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<StrikePolicy> {
   try {
-    const row = db.prepare('SELECT value_json FROM settings WHERE key = ?').get('strike_policy') as
-      | { value_json: string }
-      | undefined;
+    const db = asDb(dbInput);
+    const row = await db.get<{ value_json: string }>(
+      'SELECT value_json FROM settings WHERE key = ?',
+      ['strike_policy']
+    );
     if (row?.value_json) {
       const parsed = JSON.parse(row.value_json);
       return {
@@ -93,16 +100,20 @@ export async function updateStrikePolicy(
 /**
  * Authoritatively calculate active qualifying strike count for a user
  */
-export function calculateActiveStrikes(
+export async function calculateActiveStrikes(
   workspaceId: string,
   userId: string,
-  db = getDb()
-): number {
-  const row = db.prepare(`
-    SELECT COUNT(*) as count
-    FROM strikes
-    WHERE workspace_id = ? AND user_id = ? AND status = 'active'
-  `).get(workspaceId, userId) as { count: number } | undefined;
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<number> {
+  const db = asDb(dbInput);
+  const row = await db.get<{ count: number }>(
+    `
+      SELECT COUNT(*) as count
+      FROM strikes
+      WHERE workspace_id = ? AND user_id = ? AND status = 'active'
+    `,
+    [workspaceId, userId]
+  );
 
   return row ? Number(row.count) : 0;
 }
@@ -416,7 +427,7 @@ export async function recordWorkspaceEntry(
   workspaceId: string,
   userId: string,
   sessionId: string,
-  db = getDb(),
+  dbInput: Db | DatabaseSync = getDb(),
   clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173'
 ): Promise<{
   activeStrikes: number;
@@ -429,6 +440,8 @@ export async function recordWorkspaceEntry(
   notificationStatus: 'delivered' | 'skipped';
   message: string;
 }> {
+  const db = asDb(dbInput);
+  const rawDb = unwrapRaw(dbInput);
   const policy = await getStrikePolicy(workspaceId, db);
   const now = new Date().toISOString();
 
@@ -438,26 +451,32 @@ export async function recordWorkspaceEntry(
   const remainingStrikes = Math.max(0, policy.strike_threshold - activeStrikes);
 
   // Check suspension status from workspace_members
-  const memberRow = db.prepare(`
-    SELECT is_suspended, suspension_reason, suspended_at
-    FROM workspace_members
-    WHERE workspace_id = ? AND user_id = ?
-  `).get(workspaceId, userId) as { is_suspended: number; suspension_reason: string; suspended_at: string } | undefined;
+  const memberRow = await db.get<{ is_suspended: number; suspension_reason: string; suspended_at: string }>(
+    `
+      SELECT is_suspended, suspension_reason, suspended_at
+      FROM workspace_members
+      WHERE workspace_id = ? AND user_id = ?
+    `,
+    [workspaceId, userId]
+  );
 
   const isSuspended = (memberRow?.is_suspended === 1) || (activeStrikes >= policy.strike_threshold);
 
   // Fetch active strikes with task info
-  const strikes = db.prepare(`
-    SELECT 
-      s.*,
-      t.title as task_title,
-      t.priority as task_priority,
-      t.status as task_status
-    FROM strikes s
-    LEFT JOIN tasks t ON s.task_id = t.id
-    WHERE s.workspace_id = ? AND s.user_id = ? AND s.status = 'active'
-    ORDER BY s.detected_at DESC
-  `).all(workspaceId, userId);
+  const strikes = await db.all<any>(
+    `
+      SELECT 
+        s.*,
+        t.title as task_title,
+        t.priority as task_priority,
+        t.status as task_status
+      FROM strikes s
+      LEFT JOIN tasks t ON s.task_id = t.id
+      WHERE s.workspace_id = ? AND s.user_id = ? AND s.status = 'active'
+      ORDER BY s.detected_at DESC
+    `,
+    [workspaceId, userId]
+  );
 
   // If no strikes and not suspended, no warning needed
   if (activeStrikes === 0 && !isSuspended) {
@@ -475,10 +494,13 @@ export async function recordWorkspaceEntry(
   }
 
   // Check if this session was already recorded in this workspace
-  const existingEvent = db.prepare(`
-    SELECT * FROM workspace_entry_events
-    WHERE workspace_id = ? AND user_id = ? AND session_id = ?
-  `).get(workspaceId, userId, sessionId) as any;
+  const existingEvent = await db.get<any>(
+    `
+      SELECT * FROM workspace_entry_events
+      WHERE workspace_id = ? AND user_id = ? AND session_id = ?
+    `,
+    [workspaceId, userId, sessionId]
+  );
 
   if (existingEvent) {
     // Return existing warning data
@@ -501,7 +523,7 @@ export async function recordWorkspaceEntry(
   // Record workspace entry event
   const eventId = `wee_${Date.now()}_${uuidv4().slice(0, 6)}`;
   try {
-    db.prepare(`
+    rawDb.prepare(`
       INSERT INTO workspace_entry_events (
         id, workspace_id, user_id, session_id, active_strike_count,
         warning_level, notification_status, entered_at

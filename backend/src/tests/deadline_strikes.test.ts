@@ -18,7 +18,8 @@ import {
   extendTaskDeadline,
   exemptTaskDeadline,
   getStrikePolicy,
-  updateStrikePolicy
+  updateStrikePolicy,
+  DEFAULT_STRIKE_POLICY
 } from '../services/strikeService.js';
 import { createTask } from '../services/taskService.js';
 
@@ -477,6 +478,27 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       const fetched = await getStrikePolicy('ws_cindermarch', testDb);
       expect(fetched.strike_threshold).toBe(4);
       expect(fetched.grace_period_hours).toBe(48);
+    });
+
+    it('getStrikePolicy returns defaults with no settings row, merges a stored partial policy, and falls back to defaults on invalid JSON', async () => {
+      testDb.prepare("DELETE FROM settings WHERE key = 'strike_policy'").run();
+      expect(await getStrikePolicy('ws_cindermarch', testDb)).toEqual(DEFAULT_STRIKE_POLICY);
+
+      const now = new Date().toISOString();
+      testDb.prepare(`
+        INSERT INTO settings (key, value_json, updated_at)
+        VALUES ('strike_policy', ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+      `).run(JSON.stringify({ strike_threshold: 3, warning_templates: { first_warning: 'Custom 1' } }), now);
+
+      const merged = await getStrikePolicy('ws_cindermarch', testDb);
+      expect(merged.strike_threshold).toBe(3);
+      expect(merged.grace_period_hours).toBe(DEFAULT_STRIKE_POLICY.grace_period_hours);
+      expect(merged.warning_templates.first_warning).toBe('Custom 1');
+      expect(merged.warning_templates.second_warning).toBe(DEFAULT_STRIKE_POLICY.warning_templates.second_warning);
+
+      testDb.prepare("UPDATE settings SET value_json = '{not-valid-json' WHERE key = 'strike_policy'").run();
+      expect(await getStrikePolicy('ws_cindermarch', testDb)).toEqual(DEFAULT_STRIKE_POLICY);
     });
 
     it('records audit events for all policy changes, strikes, reversals, suspensions, and reinstatements', async () => {
