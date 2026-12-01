@@ -33,6 +33,11 @@ describe('Authentication & Protected Endpoints', () => {
       VALUES ('wm_lead_auth_test', 'ws_cindermarch', 'usr_lead', 'admin', 'active', ?, 0)
       ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = 'admin', status = 'active', is_suspended = 0
     `).run(now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO projects (id, workspace_id, name, description, repository_id, created_at)
+      VALUES ('terminal-6', 'ws_cindermarch', 'Terminal 6', 'Horror Game', 'Terminal6-Main@cindermarch', ?)
+    `).run(now);
   });
 
   it('rejects unauthenticated requests to protected endpoints with 401', async () => {

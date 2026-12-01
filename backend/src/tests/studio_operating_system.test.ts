@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { getDb } from '../db/connection.js';
 import { runMigrations } from '../db/migrations.js';
 import { seedDatabase } from '../db/seed.js';
@@ -13,10 +13,89 @@ import { BuildReleaseService } from '../services/buildReleaseService.js';
 import { SearchService } from '../services/searchService.js';
 
 describe('Cindermarch Studio Operating System Platform Services', () => {
+  const prevInitialOwnerEmail = process.env.INITIAL_OWNER_EMAIL;
+
   beforeAll(async () => {
+    if (!process.env.INITIAL_OWNER_EMAIL) {
+      process.env.INITIAL_OWNER_EMAIL = 'owner@example.test';
+    }
     const db = getDb();
     runMigrations(db);
     await seedDatabase(db);
+
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT OR IGNORE INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
+      VALUES
+        ('usr_lead', 'lead', 'Marwan Hossam', 'lead@example.test', '', '["developer","reviewer","admin"]', 'ws_cindermarch', ?, ?),
+        ('usr_yehia', 'yehia', 'Yehia', 'yehia@example.test', '', '["developer","qa"]', 'ws_cindermarch', ?, ?),
+        ('usr_joe', 'joe', 'Joe', 'joe@example.test', '', '["developer"]', 'ws_cindermarch', ?, ?)
+    `).run(now, now, now, now, now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO workspace_members (id, workspace_id, user_id, role, status, is_suspended, joined_at)
+      VALUES
+        ('wm_lead_sos', 'ws_cindermarch', 'usr_lead', 'admin', 'active', 0, ?),
+        ('wm_yehia_sos', 'ws_cindermarch', 'usr_yehia', 'qa', 'active', 0, ?),
+        ('wm_joe_sos', 'ws_cindermarch', 'usr_joe', 'developer', 'active', 0, ?)
+    `).run(now, now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO projects (id, workspace_id, name, description, repository_id, created_at)
+      VALUES
+        ('terminal-6', 'ws_cindermarch', 'Terminal 6', 'Horror Game', 'Terminal6-Main@cindermarch', ?),
+        ('eclipsed', 'ws_cindermarch', 'Eclipsed', '2D Atmospheric Metroidvania', 'Eclipsed-Main@cindermarch', ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO teams (id, workspace_id, name, slug, description, manager_id, project_id, created_at, updated_at)
+      VALUES ('team_engine', 'ws_cindermarch', 'Engine', 'engine', 'Core Engine Team', 'usr_lead', 'terminal-6', ?, ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO milestones (id, project_id, title, description, target_date, owner_id, status, created_at, updated_at)
+      VALUES
+        ('ms_sos_1', 'terminal-6', 'Vertical Slice', 'Core loop playable', '2026-12-01T00:00:00.000Z', 'usr_lead', 'In Progress', ?, ?),
+        ('ms_sos_2', 'terminal-6', 'Alpha Build', 'Feature complete', '2027-01-15T00:00:00.000Z', 'usr_lead', 'Planned', ?, ?)
+    `).run(now, now, now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO sprints (id, project_id, team_id, name, goal, start_date, end_date, status, created_at, updated_at)
+      VALUES ('spr_sos_1', 'terminal-6', 'team_engine', 'Sprint 14', 'Portal culling', '2026-11-01', '2026-11-14', 'Active', ?, ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO bugs (id, project_id, title, description, severity, priority, reporter_id, status, created_at, updated_at)
+      VALUES
+        ('BUG-SOS-1', 'terminal-6', 'Portal cull flicker', 'Flicker at station edge', 'Major', 'P1', 'usr_yehia', 'Reported', ?, ?),
+        ('BUG-SOS-2', 'terminal-6', 'Audio reverb bleed', 'Reverb persists outside room', 'Minor', 'P2', 'usr_joe', 'Confirmed', ?, ?)
+    `).run(now, now, now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO assets (id, project_id, team_id, name, category, owner_id, version, status, created_at, updated_at)
+      VALUES
+        ('ast_sos_1', 'terminal-6', 'team_engine', 'Station Clock', '3d_model', 'usr_joe', 'v1.0', 'Approved', ?, ?),
+        ('ast_sos_2', 'terminal-6', 'team_engine', 'Train Horn SFX', 'sfx', 'usr_joe', 'v1.0', 'In Progress', ?, ?)
+    `).run(now, now, now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO story_bible_entries (id, project_id, category, title, summary, body, status, author_id, created_at, updated_at)
+      VALUES ('st_sos_1', 'terminal-6', 'location', 'Station Concourse', 'Main hub', 'Subterranean concourse.', 'Canon Approved', 'usr_lead', ?, ?)
+    `).run(now, now);
+
+    db.prepare(`
+      INSERT OR IGNORE INTO documents (id, workspace_id, project_id, team_id, category, title, content, author_id, created_at, updated_at)
+      VALUES ('doc_sos_1', 'ws_cindermarch', 'terminal-6', 'team_engine', 'architecture', 'Engine Arch Guide', 'Core architecture', 'usr_lead', ?, ?)
+    `).run(now, now);
+  });
+
+  afterAll(() => {
+    if (prevInitialOwnerEmail === undefined) {
+      delete process.env.INITIAL_OWNER_EMAIL;
+    } else {
+      process.env.INITIAL_OWNER_EMAIL = prevInitialOwnerEmail;
+    }
   });
 
   describe('ProjectService & Explainable Health', () => {

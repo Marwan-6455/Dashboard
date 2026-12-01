@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import request from 'supertest';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -10,6 +10,17 @@ import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 
 describe('Evidence Upload Validation & Security', () => {
   const leadEmail = 'lead@cindermarch.internal';
+  const storedFiles: string[] = [];
+
+  afterAll(() => {
+    for (const file of storedFiles) {
+      try {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  });
 
   beforeEach(async () => {
     enableDevAuth();
@@ -58,7 +69,8 @@ describe('Evidence Upload Validation & Security', () => {
   });
 
   it('accepts valid image uploads and records evidence metadata', async () => {
-    const tempFile = path.resolve(process.cwd(), 'scratch_test_valid.png');
+    const uniqueName = `scratch_test_valid_${Date.now()}_${Math.random().toString(36).slice(2)}.png`;
+    const tempFile = path.resolve(process.cwd(), uniqueName);
     fs.writeFileSync(tempFile, 'PNG fake image content');
 
     try {
@@ -71,8 +83,11 @@ describe('Evidence Upload Validation & Security', () => {
 
       expect(res.status).toBe(201);
       expect(res.body.evidence).toBeTruthy();
-      expect(res.body.evidence.original_filename).toBe('scratch_test_valid.png');
+      expect(res.body.evidence.original_filename).toBe(uniqueName);
       expect(res.body.evidence.evidence_type).toBe('screenshot');
+      if (res.body.evidence.stored_filename) {
+        storedFiles.push(path.resolve(process.cwd(), 'uploads', res.body.evidence.stored_filename));
+      }
     } finally {
       if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
     }
