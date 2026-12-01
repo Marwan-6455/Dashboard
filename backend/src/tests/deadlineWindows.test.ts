@@ -59,4 +59,45 @@ describe('getDeadlineWindows', () => {
     expect(windows.startOfWeekIso).toBe('2026-11-21T00:00:00.000Z');
     expect(windows.endOfWeekIso).toBe('2026-11-28T00:00:00.000Z');
   });
+
+  it('pins Egypt spring DST transition day (2026-04-24, 23h day)', () => {
+    const nowIso = '2026-04-24T10:00:00.000Z';
+    const windows = getDeadlineWindows(new Date(nowIso), CAIRO);
+
+    expect(windows.startOfTodayIso).toBe('2026-04-23T22:00:00.000Z');
+    expect(windows.startOfTomorrowIso).toBe('2026-04-24T21:00:00.000Z');
+    expect(windows.startOfWeekIso).toBe('2026-04-17T22:00:00.000Z');
+    expect(windows.endOfWeekIso).toBe('2026-04-24T21:00:00.000Z');
+
+    const dayHours = (Date.parse(windows.startOfTomorrowIso) - Date.parse(windows.startOfTodayIso)) / 3600000;
+    expect(dayHours).toBe(23);
+    expect(Date.parse(windows.startOfTodayIso)).toBeLessThanOrEqual(Date.parse('2026-04-23T22:00:00Z'));
+    expect(Date.parse(windows.startOfTodayIso)).toBeGreaterThanOrEqual(Date.parse('2026-04-23T21:00:00Z'));
+    expect(Date.parse(windows.startOfTodayIso)).toBeLessThanOrEqual(Date.parse(nowIso));
+    expect(Date.parse(nowIso)).toBeLessThan(Date.parse(windows.startOfTomorrowIso));
+  });
+
+  it('pins Egypt fall DST transition day (2026-10-29, 25h day) and following day (2026-10-30, 24h day)', () => {
+    const fallNowIso = '2026-10-29T10:00:00.000Z';
+    const fallWindows = getDeadlineWindows(new Date(fallNowIso), CAIRO);
+
+    expect(fallWindows.startOfTodayIso).toBe('2026-10-28T21:00:00.000Z');
+    expect(fallWindows.startOfTomorrowIso).toBe('2026-10-29T22:00:00.000Z');
+    expect(fallWindows.startOfWeekIso).toBe('2026-10-23T21:00:00.000Z');
+    expect(fallWindows.endOfWeekIso).toBe('2026-10-30T22:00:00.000Z');
+    expect((Date.parse(fallWindows.startOfTomorrowIso) - Date.parse(fallWindows.startOfTodayIso)) / 3600000).toBe(25);
+    expect(Date.parse(fallWindows.startOfTodayIso)).toBeLessThanOrEqual(Date.parse(fallNowIso));
+    expect(Date.parse(fallNowIso)).toBeLessThan(Date.parse(fallWindows.startOfTomorrowIso));
+
+    const nextNowIso = '2026-10-30T10:00:00.000Z';
+    const nextWindows = getDeadlineWindows(new Date(nextNowIso), CAIRO);
+
+    expect(nextWindows.startOfTodayIso).toBe('2026-10-29T22:00:00.000Z');
+    expect(nextWindows.startOfTomorrowIso).toBe('2026-10-30T22:00:00.000Z');
+    expect(nextWindows.startOfWeekIso).toBe('2026-10-23T21:00:00.000Z');
+    expect(nextWindows.endOfWeekIso).toBe('2026-10-30T22:00:00.000Z');
+    expect((Date.parse(nextWindows.startOfTomorrowIso) - Date.parse(nextWindows.startOfTodayIso)) / 3600000).toBe(24);
+    expect(Date.parse(nextWindows.startOfTodayIso)).toBeLessThanOrEqual(Date.parse(nextNowIso));
+    expect(Date.parse(nextNowIso)).toBeLessThan(Date.parse(nextWindows.startOfTomorrowIso));
+  });
 });
