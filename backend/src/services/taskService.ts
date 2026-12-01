@@ -79,7 +79,9 @@ export function getTasks(
     params.push(filters.category);
   }
   if (filters.overdueOnly) {
-    conditions.push("(t.deadline IS NOT NULL AND t.deadline < ? AND t.status != 'Verified Complete')");
+    conditions.push(
+      "(COALESCE(t.extended_deadline, t.deadline) IS NOT NULL AND COALESCE(t.extended_deadline, t.deadline) < ? AND t.status != 'Verified Complete')"
+    );
     params.push(getDeadlineWindows().nowIso);
   }
   if (filters.myTasksUserId) {

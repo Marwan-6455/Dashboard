@@ -48,8 +48,8 @@ export async function getDashboardOverview(
       `
       SELECT COUNT(*) as count FROM tasks 
       WHERE (workspace_id = ? OR workspace_id IS NULL)
-        AND deadline IS NOT NULL 
-        AND deadline >= ? AND deadline < ?
+        AND COALESCE(extended_deadline, deadline) IS NOT NULL 
+        AND COALESCE(extended_deadline, deadline) >= ? AND COALESCE(extended_deadline, deadline) < ?
         AND status != 'Verified Complete'
     `,
       [workspaceId, nowIso, startOfTomorrowIso]
@@ -58,8 +58,8 @@ export async function getDashboardOverview(
       `
       SELECT COUNT(*) as count FROM tasks 
       WHERE (workspace_id = ? OR workspace_id IS NULL)
-        AND deadline IS NOT NULL 
-        AND deadline < ?
+        AND COALESCE(extended_deadline, deadline) IS NOT NULL 
+        AND COALESCE(extended_deadline, deadline) < ?
         AND status != 'Verified Complete'
     `,
       [workspaceId, nowIso]
@@ -71,8 +71,8 @@ export async function getDashboardOverview(
       `
       SELECT COUNT(*) as count FROM tasks 
       WHERE (workspace_id = ? OR workspace_id IS NULL)
-        AND deadline IS NOT NULL 
-        AND deadline >= ? AND deadline < ?
+        AND COALESCE(extended_deadline, deadline) IS NOT NULL 
+        AND COALESCE(extended_deadline, deadline) >= ? AND COALESCE(extended_deadline, deadline) < ?
         AND status != 'Verified Complete'
     `,
       [workspaceId, nowIso, endOfWeekIso]
@@ -92,9 +92,14 @@ export async function getDashboardOverview(
         tm.id,
         tm.name,
         tm.slug,
+        tm.description,
         COUNT(DISTINCT mem.user_id) as member_count,
+        COUNT(DISTINCT t.id) as total_tasks,
+        COUNT(DISTINCT CASE WHEN t.status = 'Verified Complete' THEN t.id END) as complete,
+        COUNT(DISTINCT CASE WHEN t.status = 'In Progress' THEN t.id END) as in_progress,
+        COUNT(DISTINCT CASE WHEN t.status = 'Ready for Review' THEN t.id END) as review,
         COUNT(DISTINCT CASE WHEN t.status != 'Verified Complete' THEN t.id END) as active_tasks_count,
-        COUNT(DISTINCT CASE WHEN t.deadline IS NOT NULL AND t.deadline < ? AND t.status != 'Verified Complete' THEN t.id END) as overdue_count
+        COUNT(DISTINCT CASE WHEN COALESCE(t.extended_deadline, t.deadline) IS NOT NULL AND COALESCE(t.extended_deadline, t.deadline) < ? AND t.status != 'Verified Complete' THEN t.id END) as overdue_count
       FROM teams tm
       LEFT JOIN team_members mem ON mem.team_id = tm.id
       LEFT JOIN tasks t ON t.team_id = tm.id AND (t.workspace_id = ? OR t.workspace_id IS NULL)

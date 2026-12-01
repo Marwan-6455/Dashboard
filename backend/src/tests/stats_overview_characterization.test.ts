@@ -25,8 +25,32 @@ const EXPECTED = {
     passedTests: 2
   },
   teamWorkloads: [
-    { id: 'team_alpha', name: 'Alpha Team', slug: 'alpha', member_count: 2, active_tasks_count: 4, overdue_count: 0 },
-    { id: 'team_beta', name: 'Beta Team', slug: 'beta', member_count: 1, active_tasks_count: 2, overdue_count: 1 }
+    {
+      id: 'team_alpha',
+      name: 'Alpha Team',
+      slug: 'alpha',
+      description: 'Gameplay',
+      member_count: 2,
+      total_tasks: 5,
+      complete: 1,
+      in_progress: 1,
+      review: 1,
+      active_tasks_count: 4,
+      overdue_count: 0
+    },
+    {
+      id: 'team_beta',
+      name: 'Beta Team',
+      slug: 'beta',
+      description: 'Engine',
+      member_count: 1,
+      total_tasks: 3,
+      complete: 1,
+      in_progress: 0,
+      review: 0,
+      active_tasks_count: 2,
+      overdue_count: 1
+    }
   ],
   workload: [
     {
