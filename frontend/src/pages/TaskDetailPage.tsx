@@ -833,7 +833,9 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                 </form>
               ) : (
                 <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontStyle: 'italic', padding: '6px 0' }}>
-                  Acceptance criteria definitions are managed by Team Leadership. Check items off as work is completed.
+                  {isOwner || isReviewer
+                    ? 'Acceptance criteria definitions are managed by Team Leadership. Check items off as work is completed.'
+                    : 'Acceptance criteria definitions are managed by Team Leadership.'}
                 </div>
               )}
             </div>

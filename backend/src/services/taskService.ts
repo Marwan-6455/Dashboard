@@ -745,8 +745,28 @@ export async function toggleAcceptanceCriterion(
   }
 
   const task = await getTaskById(existingCrit.task_id, db);
-  const perms = await TaskAuthService.getPermissions(actorId, task?.workspace_id || 'ws_cindermarch', db);
+  if (!task) {
+    const err: any = new Error('Task not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const perms = await TaskAuthService.getPermissions(actorId, task.workspace_id || 'ws_cindermarch', db);
   assertActiveMember(perms);
+
+  const isOwnerOrReviewer = task.owner_id === actorId || task.reviewer_id === actorId;
+  const isManagedByTeamManager =
+    perms.isTeamManager &&
+    (!task.team_id || perms.managedTeamIds.includes(task.team_id)) &&
+    (!task.project_id || perms.managedProjectIds.includes(task.project_id));
+
+  if (!isOwnerOrReviewer && !perms.canManageAll && !isManagedByTeamManager) {
+    const err: any = new Error(
+      'Access denied: Only the task owner, designated reviewer, or an authorized manager can update acceptance criteria.'
+    );
+    err.statusCode = 403;
+    throw err;
+  }
 
   const now = new Date().toISOString();
   const stmt = db.prepare(`
