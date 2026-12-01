@@ -11,19 +11,26 @@ export interface NotificationParams {
   title: string;
   message: string;
   relatedTaskId?: string | null;
+  /** When set, ties the notification to its originating scheduled reminder. */
+  sourceReminderId?: string | null;
 }
 
 export function buildNotificationStatement(params: NotificationParams): DbBatchStatement {
   const id = `notif_${Date.now()}_${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
   const taskId = params.relatedTaskId || null;
+  const sourceReminderId = params.sourceReminderId || null;
+
+  // Reminder-generated notifications are idempotent per source reminder, so a
+  // duplicate insert (e.g. a retried delivery) is ignored rather than failing.
+  const verb = sourceReminderId ? 'INSERT OR IGNORE' : 'INSERT';
 
   return {
     sql: `
-    INSERT INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+    ${verb} INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at, source_reminder_id)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
   `,
-    params: [id, params.userId, params.type, params.title, params.message, taskId, now]
+    params: [id, params.userId, params.type, params.title, params.message, taskId, now, sourceReminderId]
   };
 }
 
@@ -34,6 +41,7 @@ export async function createNotification(
     title: string;
     message: string;
     relatedTaskId?: string | null;
+    sourceReminderId?: string | null;
   },
   typeOrDb?: NotificationItem['type'] | Db | DatabaseSync,
   title?: string,
@@ -46,6 +54,7 @@ export async function createNotification(
   let notifTitle = '';
   let notifMessage = '';
   let taskId: string | null = null;
+  let sourceReminderId: string | null = null;
   let db: Db;
 
   if (typeof userIdOrOptions === 'object' && userIdOrOptions !== null) {
@@ -54,6 +63,7 @@ export async function createNotification(
     notifTitle = userIdOrOptions.title;
     notifMessage = userIdOrOptions.message;
     taskId = userIdOrOptions.relatedTaskId || null;
+    sourceReminderId = userIdOrOptions.sourceReminderId || null;
     db = asDb((typeOrDb as Db | DatabaseSync) || getDb());
   } else {
     userId = userIdOrOptions;
@@ -69,7 +79,8 @@ export async function createNotification(
     type,
     title: notifTitle,
     message: notifMessage,
-    relatedTaskId: taskId
+    relatedTaskId: taskId,
+    sourceReminderId
   });
 
   await db.run(built.sql, built.params);

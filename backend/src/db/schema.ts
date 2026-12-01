@@ -73,11 +73,14 @@ CREATE TABLE IF NOT EXISTS notifications (
   message TEXT NOT NULL,
   related_task_id TEXT,
   is_read INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  source_reminder_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id);
 CREATE INDEX IF NOT EXISTS idx_notif_unread ON notifications(user_id, is_read);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notif_source_reminder
+  ON notifications(source_reminder_id) WHERE source_reminder_id IS NOT NULL;
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (

@@ -2012,7 +2012,8 @@ describe('Batch 2 services golden characterization', () => {
             "message": "You were assigned as reviewer for task T6-REV-INPROG",
             "related_task_id": "T6-REV-INPROG",
             "is_read": 0,
-            "created_at": "2026-11-28T12:00:00.000Z"
+            "created_at": "2026-11-28T12:00:00.000Z",
+            "source_reminder_id": null
           },
           {
             "id": "notif_seed_1",
@@ -2022,7 +2023,8 @@ describe('Batch 2 services golden characterization', () => {
             "message": "Assigned T6-PASS",
             "related_task_id": "T6-PASS",
             "is_read": 0,
-            "created_at": "2026-11-01T10:00:00.000Z"
+            "created_at": "2026-11-01T10:00:00.000Z",
+            "source_reminder_id": null
           },
           {
             "id": "notif_seed_2",
@@ -2032,7 +2034,8 @@ describe('Batch 2 services golden characterization', () => {
             "message": "Approved T6-PASS",
             "related_task_id": "T6-PASS",
             "is_read": 1,
-            "created_at": "2026-11-10T10:00:00.000Z"
+            "created_at": "2026-11-10T10:00:00.000Z",
+            "source_reminder_id": null
           }
         ]
       });

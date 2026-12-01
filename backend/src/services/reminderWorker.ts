@@ -3,8 +3,8 @@ import { getDb } from '../db/connection.js';
 import type { Db } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
 import type { NotificationItem, ScheduledReminderType } from '../types/index.js';
-import { createNotification, type NotificationParams } from './notificationService.js';
-import { ackReminder, getDueReminders } from './reminderScheduler.js';
+import { type NotificationParams } from './notificationService.js';
+import { ackReminder, deliverReminderNotification, getDueReminders } from './reminderScheduler.js';
 
 export const DEFAULT_REMINDER_INTERVAL_MS = 60 * 1000;
 export const DEFAULT_REMINDER_STALE_TICK_MS = 5 * 60 * 1000;
@@ -58,19 +58,33 @@ export interface DueReminderRow {
   task_owner_id?: string | null;
 }
 
+/**
+ * Delivers a reminder atomically (notification + reminder acknowledgement).
+ * Injected in tests; production uses the transaction-backed default.
+ */
+export type ReminderDeliverer = (
+  reminder: DueReminderRow,
+  params: NotificationParams,
+  db: Db
+) => Promise<unknown>;
+
 export interface ReminderTickDeps {
   db?: Db | DatabaseSync;
   getDue?: (nowIso: string, db: Db) => Promise<DueReminderRow[]>;
   acknowledge?: (reminderId: string, success: boolean, errorMessage: string | null, db: Db) => Promise<void>;
-  notify?: (params: NotificationParams, db: Db) => Promise<NotificationItem>;
+  deliver?: ReminderDeliverer;
   staleAfterMs?: number;
 }
 
 interface ResolvedReminderDeps {
   db: Db;
   acknowledge: NonNullable<ReminderTickDeps['acknowledge']>;
-  notify: NonNullable<ReminderTickDeps['notify']>;
+  deliver: ReminderDeliverer;
 }
+
+const defaultDeliver: ReminderDeliverer = async (reminder, params, db) => {
+  await deliverReminderNotification({ ...params, sourceReminderId: reminder.id }, db);
+};
 
 let workerInterval: NodeJS.Timeout | null = null;
 let activeTick: { id: number; startedAt: number } | null = null;
@@ -114,7 +128,10 @@ async function deliverReminder(reminder: DueReminderRow, deps: ResolvedReminderD
 
     const taskTitle = reminder.task_title || reminder.task_id;
 
-    await deps.notify(
+    // The deliverer creates the notification and acknowledges the reminder in
+    // one transaction, so a crash between the two writes cannot duplicate it.
+    await deps.deliver(
+      reminder,
       {
         userId: reminder.task_owner_id,
         type: template.type,
@@ -124,8 +141,6 @@ async function deliverReminder(reminder: DueReminderRow, deps: ResolvedReminderD
       },
       deps.db
     );
-
-    await deps.acknowledge(reminder.id, true, null, deps.db);
   } catch (err: any) {
     const message = errorMessage(err);
     console.error(
@@ -143,23 +158,30 @@ async function deliverReminder(reminder: DueReminderRow, deps: ResolvedReminderD
 
 /**
  * Run a single reminder delivery tick.
- * Skips if a non-stale tick is still in flight, supersedes a stale tick with a
- * warning, and logs errors without throwing.
+ * At most one tick runs at a time in this process: a tick that is already in
+ * flight makes every later invocation return immediately, even if it has
+ * exceeded the stale threshold (which is only logged for visibility). The
+ * guard is released only when the running tick finishes. Logs errors without
+ * throwing.
  */
 export async function runReminderTick(deps: ReminderTickDeps = {}): Promise<void> {
   const now = Date.now();
-  const staleAfterMs = deps.staleAfterMs ?? DEFAULT_REMINDER_STALE_TICK_MS;
 
   if (activeTick) {
     const ageMs = now - activeTick.startedAt;
-    if (ageMs <= staleAfterMs) {
-      return;
+    const staleAfterMs = deps.staleAfterMs ?? DEFAULT_REMINDER_STALE_TICK_MS;
+    if (ageMs > staleAfterMs) {
+      console.warn(
+        `[ReminderWorker] Skipping tick: tick #${activeTick.id} still running after ${ageMs}ms ` +
+          `(stale threshold ${staleAfterMs}ms).`
+      );
     }
-    console.warn(`[ReminderWorker] Superseding stale tick #${activeTick.id} (age: ${ageMs}ms).`);
+    return;
   }
 
   const tickId = nextTickId++;
-  activeTick = { id: tickId, startedAt: now };
+  const tick = { id: tickId, startedAt: now };
+  activeTick = tick;
 
   try {
     const db = asDb(deps.db ?? getDb());
@@ -167,7 +189,7 @@ export async function runReminderTick(deps: ReminderTickDeps = {}): Promise<void
     const resolved: ResolvedReminderDeps = {
       db,
       acknowledge: deps.acknowledge ?? ackReminder,
-      notify: deps.notify ?? createNotification
+      deliver: deps.deliver ?? defaultDeliver
     };
 
     const nowIso = new Date().toISOString();
@@ -179,7 +201,9 @@ export async function runReminderTick(deps: ReminderTickDeps = {}): Promise<void
   } catch (err: any) {
     console.error(`[ReminderWorker] Tick error (${errorName(err)}): ${errorMessage(err)}`);
   } finally {
-    if (activeTick?.id === tickId) {
+    // Release only this tick's guard, so a rejected dependency or an
+    // unexpected error cannot leave the worker permanently locked.
+    if (activeTick === tick) {
       activeTick = null;
     }
   }

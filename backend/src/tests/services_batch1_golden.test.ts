@@ -380,6 +380,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 0,
             created_at: '2026-11-28T12:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_1795867200000_00000002',
@@ -390,6 +391,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 0,
             created_at: '2026-11-28T12:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_seed_2',
@@ -400,6 +402,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 1,
             created_at: '2026-11-10T10:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_seed_1',
@@ -410,6 +413,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 0,
             created_at: '2026-11-01T10:00:00.000Z',
+            source_reminder_id: null,
           },
         ],
         unreadNotifs: [
@@ -422,6 +426,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 0,
             created_at: '2026-11-28T12:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_1795867200000_00000002',
@@ -432,6 +437,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 0,
             created_at: '2026-11-28T12:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_seed_1',
@@ -442,6 +448,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 0,
             created_at: '2026-11-01T10:00:00.000Z',
+            source_reminder_id: null,
           },
         ],
         wrongUserRead: false,
@@ -459,6 +466,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 1,
             created_at: '2026-11-28T12:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_1795867200000_00000002',
@@ -469,6 +477,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 1,
             created_at: '2026-11-28T12:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_seed_1',
@@ -479,6 +488,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 1,
             created_at: '2026-11-01T10:00:00.000Z',
+            source_reminder_id: null,
           },
           {
             id: 'notif_seed_2',
@@ -489,6 +499,7 @@ describe('Batch 1 services golden characterization', () => {
             related_task_id: 'T6-PASS',
             is_read: 1,
             created_at: '2026-11-10T10:00:00.000Z',
+            source_reminder_id: null,
           },
         ],
       });

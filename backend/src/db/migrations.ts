@@ -1611,6 +1611,37 @@ export function runMigrations(db: DatabaseSync, targetVersion?: number): void {
       db.exec('PRAGMA foreign_keys = ON;');
     }
   }
+
+  // Migration 018: Idempotent reminder notifications
+  // Ties reminder-generated notifications to their originating scheduled
+  // reminder so delivery can be retried without creating duplicates. The
+  // column is nullable, so existing non-reminder notifications stay valid.
+  const m18 = stmt.get('018_reminder_notification_idempotency');
+  if (!m18) {
+    try {
+      console.log('[Migration 018] Adding source_reminder_id to notifications...');
+
+      try {
+        db.exec('ALTER TABLE notifications ADD COLUMN source_reminder_id TEXT;');
+      } catch {
+        // Column already exists (e.g. created by the initial schema)
+      }
+
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_notif_source_reminder
+          ON notifications(source_reminder_id) WHERE source_reminder_id IS NOT NULL;
+      `);
+
+      db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(
+        '018_reminder_notification_idempotency',
+        new Date().toISOString()
+      );
+      console.log('Migration 018 (reminder_notification_idempotency) applied successfully.');
+    } catch (err) {
+      console.error('Error applying migration 018:', err);
+      throw err;
+    }
+  }
 }
 
 

@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from '../db/migrations.js';
 import type { NotificationItem } from '../types/index.js';
-import { createNotification, type NotificationParams } from '../services/notificationService.js';
 import { runReminderTick } from '../services/reminderWorker.js';
 
 const WS = 'ws_cindermarch';
@@ -33,12 +32,34 @@ describe('reminderWorker.runReminderTick', () => {
     );
   }
 
-  function reminders(): Array<{ id: string; status: string; attempts: number; last_error: string | null; sent_at: string | null }> {
+  function reminders(): Array<{
+    id: string;
+    status: string;
+    attempts: number;
+    last_error: string | null;
+    sent_at: string | null;
+  }> {
     return db.prepare('SELECT id, status, attempts, last_error, sent_at FROM scheduled_reminders').all() as any[];
   }
 
-  function notifications(): NotificationItem[] {
-    return db.prepare('SELECT * FROM notifications ORDER BY created_at ASC').all() as unknown as NotificationItem[];
+  function reminder(id: string) {
+    return reminders().find((r) => r.id === id)!;
+  }
+
+  function notifications(): Array<NotificationItem & { source_reminder_id: string | null }> {
+    return db.prepare('SELECT * FROM notifications ORDER BY created_at ASC').all() as any[];
+  }
+
+  function failNotificationInsertFor(taskId: string): void {
+    db.exec(`
+      CREATE TRIGGER trg_fail_notification
+      BEFORE INSERT ON notifications
+      FOR EACH ROW
+      WHEN NEW.related_task_id = '${taskId}'
+      BEGIN
+        SELECT RAISE(ABORT, 'notification insert failed');
+      END;
+    `);
   }
 
   beforeEach(() => {
@@ -94,12 +115,13 @@ describe('reminderWorker.runReminderTick', () => {
       type: 'deadline_warning',
       title: 'Task due in 24 hours',
       related_task_id: 'TASK-1',
+      source_reminder_id: 'rem_24h',
       is_read: 0
     });
     expect(delivered[0].message).toContain('Task 1');
     expect(delivered[0].message).toContain('24 hours');
 
-    const rem = reminders().find((r) => r.id === 'rem_24h')!;
+    const rem = reminder('rem_24h');
     expect(rem.status).toBe('sent');
     expect(rem.attempts).toBe(1);
     expect(rem.sent_at).not.toBeNull();
@@ -119,7 +141,7 @@ describe('reminderWorker.runReminderTick', () => {
       related_task_id: 'TASK-1'
     });
     expect(delivered[0].message).toContain('2 hours');
-    expect(reminders()[0].status).toBe('sent');
+    expect(reminder('rem_2h').status).toBe('sent');
   });
 
   it('delivers a due deadline_due reminder as a deadline warning', async () => {
@@ -135,7 +157,7 @@ describe('reminderWorker.runReminderTick', () => {
       related_task_id: 'TASK-1'
     });
     expect(delivered[0].message).toContain('deadline');
-    expect(reminders()[0].status).toBe('sent');
+    expect(reminder('rem_due').status).toBe('sent');
   });
 
   it('delivers a due overdue_daily reminder as an overdue warning', async () => {
@@ -151,7 +173,7 @@ describe('reminderWorker.runReminderTick', () => {
       related_task_id: 'TASK-1'
     });
     expect(delivered[0].message).toContain('overdue');
-    expect(reminders()[0].status).toBe('sent');
+    expect(reminder('rem_overdue').status).toBe('sent');
   });
 
   it('creates no notification for a Verified Complete task and acknowledges the reminder', async () => {
@@ -160,7 +182,7 @@ describe('reminderWorker.runReminderTick', () => {
     await runReminderTick({ db });
 
     expect(notifications()).toHaveLength(0);
-    const rem = reminders()[0];
+    const rem = reminder('rem_done');
     expect(rem.status).toBe('sent');
     expect(rem.attempts).toBe(1);
   });
@@ -171,23 +193,39 @@ describe('reminderWorker.runReminderTick', () => {
     await runReminderTick({ db });
 
     expect(notifications()).toHaveLength(0);
-    expect(reminders()[0].status).toBe('sent');
+    expect(reminder('rem_unowned').status).toBe('sent');
   });
 
-  it('increments attempts and keeps the reminder pending when notification creation fails', async () => {
-    insertReminder('rem_fail', 'TASK-1', 'deadline_24h');
+  it('acks an unsupported reminder type without creating a notification and logs the type', async () => {
+    insertReminder('rem_unsupported', 'TASK-1', 'task_assigned');
 
-    const notify = vi.fn().mockRejectedValue(new Error('notification insert failed'));
+    await runReminderTick({ db });
 
-    await runReminderTick({ db, notify });
-
-    expect(notify).toHaveBeenCalledTimes(1);
     expect(notifications()).toHaveLength(0);
 
-    const rem = reminders()[0];
+    const rem = reminder('rem_unsupported');
+    expect(rem.status).toBe('sent');
     expect(rem.attempts).toBe(1);
+
+    const warning = (console.warn as any).mock.calls.map((args: unknown[]) => args.join(' ')).join('\n');
+    expect(warning).toContain('task_assigned');
+    expect(warning).toContain('rem_unsupported');
+  });
+
+  it('rolls back the notification insert and keeps the reminder pending when it fails', async () => {
+    insertReminder('rem_fail', 'TASK-1', 'deadline_24h');
+    failNotificationInsertFor('TASK-1');
+
+    await runReminderTick({ db });
+
+    // The insert was rolled back, so no partial notification remains.
+    expect(notifications()).toHaveLength(0);
+
+    const rem = reminder('rem_fail');
     expect(rem.status).toBe('pending');
-    expect(rem.last_error).toBe('notification insert failed');
+    expect(rem.attempts).toBe(1);
+    expect(rem.last_error).toContain('notification insert failed');
+    expect(rem.sent_at).toBeNull();
   });
 
   it('does not duplicate a successfully delivered reminder on a following tick', async () => {
@@ -197,61 +235,141 @@ describe('reminderWorker.runReminderTick', () => {
     await runReminderTick({ db });
 
     expect(notifications()).toHaveLength(1);
-    expect(reminders()[0].status).toBe('sent');
-    expect(reminders()[0].attempts).toBe(1);
+    expect(reminder('rem_24h').status).toBe('sent');
+    expect(reminder('rem_24h').attempts).toBe(1);
   });
 
   it('keeps processing other due reminders when one delivery fails', async () => {
     insertReminder('rem_first', 'TASK-1', 'deadline_24h', { scheduledFor: '2026-11-01T08:00:00.000Z' });
     insertReminder('rem_second', 'TASK-2', 'overdue_daily', { scheduledFor: '2026-11-01T08:30:00.000Z' });
+    failNotificationInsertFor('TASK-1');
 
-    const notify = vi
-      .fn()
-      .mockImplementation(async (params: NotificationParams) => {
-        if (params.relatedTaskId === 'TASK-1') {
-          throw new Error('first reminder failed');
-        }
-        return createNotification(params, db);
-      });
+    await runReminderTick({ db });
 
-    await runReminderTick({ db, notify });
-
-    expect(notify).toHaveBeenCalledTimes(2);
     const task2Notifications = db
       .prepare("SELECT COUNT(*) AS count FROM notifications WHERE related_task_id = 'TASK-2'")
       .get() as { count: number };
     expect(task2Notifications.count).toBe(1);
 
-    const rows = reminders();
-    expect(rows.find((r) => r.id === 'rem_first')).toMatchObject({ status: 'pending', attempts: 1 });
-    expect(rows.find((r) => r.id === 'rem_second')?.status).toBe('sent');
+    const first = reminder('rem_first');
+    expect(first.status).toBe('pending');
+    expect(first.attempts).toBe(1);
+    expect(reminder('rem_second').status).toBe('sent');
   });
 
-  it('skips an overlapping tick while a previous tick is still running', async () => {
+  it('does not start another tick while the previous tick is still running, even past the stale threshold', async () => {
     insertReminder('rem_24h', 'TASK-1', 'deadline_24h');
 
-    let releaseFirst!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(NOW));
 
-    const getDue = vi.fn().mockImplementation(async (nowIso: string, dbArg: any) => {
-      await gate;
-      return dbArg.all(
-        `SELECT r.*, t.title AS task_title, t.status AS task_status, t.deadline AS task_deadline, t.owner_id AS task_owner_id
-         FROM scheduled_reminders r JOIN tasks t ON r.task_id = t.id
-         WHERE r.status = 'pending' AND r.scheduled_for <= ?`,
-        [nowIso]
-      );
-    });
+      let releaseFirst!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
 
-    const firstTick = runReminderTick({ db, getDue });
-    await runReminderTick({ db, getDue });
-    expect(getDue).toHaveBeenCalledTimes(1);
+      const getDue = vi.fn().mockImplementation(async (nowIso: string, dbArg: any) => {
+        await gate;
+        return dbArg.all(
+          `SELECT r.*, t.title AS task_title, t.status AS task_status, t.deadline AS task_deadline, t.owner_id AS task_owner_id
+           FROM scheduled_reminders r JOIN tasks t ON r.task_id = t.id
+           WHERE r.status = 'pending' AND r.scheduled_for <= ?`,
+          [nowIso]
+        );
+      });
 
-    releaseFirst();
-    await firstTick;
-    expect(getDue).toHaveBeenCalledTimes(1);
+      const firstTick = runReminderTick({ db, getDue, staleAfterMs: 60_000 });
+      await runReminderTick({ db, getDue, staleAfterMs: 60_000 });
+      expect(getDue).toHaveBeenCalledTimes(1);
+
+      // The running tick is now well past the stale threshold; it must not be
+      // superseded and no new getDue query may start.
+      vi.setSystemTime(new Date('2026-11-01T10:10:00.000Z'));
+      await runReminderTick({ db, getDue, staleAfterMs: 60_000 });
+      expect(getDue).toHaveBeenCalledTimes(1);
+
+      releaseFirst();
+      await firstTick;
+      expect(getDue).toHaveBeenCalledTimes(1);
+      expect(notifications()).toHaveLength(1);
+
+      // The lock is released once the first tick completed normally.
+      await runReminderTick({ db, getDue, staleAfterMs: 60_000 });
+      expect(getDue).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('creates exactly one notification for a reminder and marks it sent in one transaction', async () => {
+    insertReminder('rem_atomic', 'TASK-1', 'deadline_24h');
+
+    await runReminderTick({ db });
+
+    const delivered = notifications();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].source_reminder_id).toBe('rem_atomic');
+
+    const rem = reminder('rem_atomic');
+    expect(rem.status).toBe('sent');
+    expect(rem.attempts).toBe(1);
+    expect(rem.sent_at).not.toBeNull();
+  });
+
+  it('rolls back both writes when the reminder acknowledgement fails inside the transaction', async () => {
+    insertReminder('rem_boom', 'TASK-1', 'deadline_24h');
+    db.exec(`
+      CREATE TRIGGER trg_fail_reminder_ack
+      BEFORE UPDATE ON scheduled_reminders
+      FOR EACH ROW
+      WHEN NEW.id = 'rem_boom'
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated ack failure');
+      END;
+    `);
+
+    await runReminderTick({ db });
+
+    // The notification inserted before the failing update was rolled back.
+    const inserted = db
+      .prepare("SELECT COUNT(*) AS count FROM notifications WHERE source_reminder_id = 'rem_boom'")
+      .get() as { count: number };
+    expect(inserted.count).toBe(0);
+    expect(reminder('rem_boom').status).toBe('pending');
+    expect(reminder('rem_boom').sent_at).toBeNull();
+
+    // Once the failure is gone, a retry delivers successfully.
+    db.exec('DROP TRIGGER trg_fail_reminder_ack;');
+    expect(reminder('rem_boom').status).toBe('pending');
+
+    await runReminderTick({ db });
+
+    const delivered = notifications();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].source_reminder_id).toBe('rem_boom');
+
+    const rem = reminder('rem_boom');
+    expect(rem.status).toBe('sent');
+    expect(rem.sent_at).not.toBeNull();
+  });
+
+  it('treats a reminder with an existing notification as already delivered without duplicating it', async () => {
+    insertReminder('rem_replay', 'TASK-1', 'deadline_24h');
+    db.prepare(`
+      INSERT INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at, source_reminder_id)
+      VALUES ('notif_existing', 'usr_owner', 'deadline_warning', 'Task due in 24 hours', 'Existing delivery', 'TASK-1', 0, ?, 'rem_replay')
+    `).run(NOW);
+
+    await runReminderTick({ db });
+
     expect(notifications()).toHaveLength(1);
+    expect(notifications()[0].id).toBe('notif_existing');
+
+    const rem = reminder('rem_replay');
+    expect(rem.status).toBe('sent');
+    expect(rem.sent_at).not.toBeNull();
+    // An idempotent replay must not count as another delivery attempt.
+    expect(rem.attempts).toBe(0);
   });
 });

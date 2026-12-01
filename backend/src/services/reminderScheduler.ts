@@ -4,6 +4,7 @@ import { getDb } from '../db/connection.js';
 import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
 import { ScheduledReminder, ScheduledReminderType } from '../types/index.js';
+import { buildNotificationStatement, type NotificationParams } from './notificationService.js';
 import { zonedTimeToUtc } from '../utils/deadlineWindows.js';
 
 /**
@@ -233,6 +234,61 @@ export async function ackReminder(
       WHERE id = ?
     `, [errorMessage, reminderId]);
   }
+}
+
+export interface ReminderDeliveryResult {
+  notificationId: string;
+  /** True when a notification for this reminder already existed (idempotent replay). */
+  alreadyDelivered: boolean;
+  /** True when the reminder row existed and ends in the sent state. */
+  reminderMarkedSent: boolean;
+}
+
+/**
+ * Atomically deliver a reminder: create its in-app notification and mark the
+ * reminder as sent in a single database transaction.
+ *
+ * Idempotency is enforced by the unique notifications(source_reminder_id) index:
+ * reprocessing a reminder that already has a notification is a no-op for the
+ * insert, and attempts is only incremented when this call actually inserted the
+ * notification. Throws if either write fails, leaving both writes rolled back.
+ */
+export async function deliverReminderNotification(
+  params: NotificationParams,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<ReminderDeliveryResult> {
+  const sourceReminderId = params.sourceReminderId || null;
+  if (!sourceReminderId) {
+    throw new Error('deliverReminderNotification requires sourceReminderId.');
+  }
+
+  const db = asDb(dbInput);
+  const built = buildNotificationStatement({ ...params, sourceReminderId });
+  const notificationId = built.params?.[0] as string;
+  const sentAt = new Date().toISOString();
+
+  const results = await db.batch([
+    built,
+    {
+      sql: `
+        UPDATE scheduled_reminders
+        SET status = 'sent',
+            sent_at = ?,
+            attempts = attempts + (
+              SELECT COUNT(*) FROM notifications
+              WHERE id = ? AND source_reminder_id = ?
+            )
+        WHERE id = ?
+      `,
+      params: [sentAt, notificationId, sourceReminderId, sourceReminderId]
+    }
+  ]);
+
+  return {
+    notificationId,
+    alreadyDelivered: (results[0]?.changes ?? 0) === 0,
+    reminderMarkedSent: (results[1]?.changes ?? 0) > 0
+  };
 }
 
 /**
