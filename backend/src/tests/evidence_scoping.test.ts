@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import request from 'supertest';
 import express from 'express';
 import cookieParser from 'cookie-parser';
@@ -320,6 +322,99 @@ describe('Evidence workspace scoping and authorization', () => {
         .field('description', 'Valid proof')
         .field('externalUrl', 'https://example.test/proof');
       expect(valid.status).toBe(201);
+    });
+  });
+
+  describe('deleteEvidence file removal ordering', () => {
+    const createdFiles: string[] = [];
+
+    const createStoredFile = (prefix: string) => {
+      const uploadsDir = path.resolve(process.cwd(), 'uploads');
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      const filename = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`;
+      const fullPath = path.join(uploadsDir, filename);
+      fs.writeFileSync(fullPath, 'evidence content');
+      createdFiles.push(fullPath);
+      return { filename, fullPath };
+    };
+
+    afterAll(() => {
+      for (const f of createdFiles) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    });
+
+    it('deletes DB row and unlinks stored file from uploads', async () => {
+      const { filename, fullPath } = createStoredFile('del_ok');
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO evidence (id, task_id, uploader_id, original_filename, stored_filename, file_path, content_type, file_size, evidence_type, description, created_at)
+        VALUES ('ev_file_1', 'task_main', 'usr_dev', 'test.txt', ?, ?, 'text/plain', 16, 'document', 'Test', ?)
+      `).run(filename, `uploads/${filename}`, now);
+
+      await deleteEvidence('ev_file_1', 'usr_dev', MAIN, db);
+
+      expect(await getEvidenceById('ev_file_1', db)).toBeUndefined();
+      expect(fs.existsSync(fullPath)).toBe(false);
+    });
+
+    it('skips unlinking stored file when another evidence row still references it', async () => {
+      const { filename, fullPath } = createStoredFile('del_shared');
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO evidence (id, task_id, uploader_id, original_filename, stored_filename, file_path, content_type, file_size, evidence_type, description, created_at)
+        VALUES
+          ('ev_shared_1', 'task_main', 'usr_dev', 'test.txt', ?, ?, 'text/plain', 16, 'document', 'Shared 1', ?),
+          ('ev_shared_2', 'task_main', 'usr_dev', 'test.txt', ?, ?, 'text/plain', 16, 'document', 'Shared 2', ?)
+      `).run(filename, `uploads/${filename}`, now, filename, `uploads/${filename}`, now);
+
+      await deleteEvidence('ev_shared_1', 'usr_dev', MAIN, db);
+
+      expect(await getEvidenceById('ev_shared_1', db)).toBeUndefined();
+      expect(await getEvidenceById('ev_shared_2', db)).toBeDefined();
+      expect(fs.existsSync(fullPath)).toBe(true);
+    });
+
+    it('still deletes DB row and does not throw when fs.unlinkSync throws', async () => {
+      const { filename, fullPath } = createStoredFile('del_err');
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO evidence (id, task_id, uploader_id, original_filename, stored_filename, file_path, content_type, file_size, evidence_type, description, created_at)
+        VALUES ('ev_file_err', 'task_main', 'usr_dev', 'test.txt', ?, ?, 'text/plain', 16, 'document', 'Test err', ?)
+      `).run(filename, `uploads/${filename}`, now);
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {
+        throw new Error('EACCES: simulated unlink failure');
+      });
+
+      try {
+        await expect(deleteEvidence('ev_file_err', 'usr_dev', MAIN, db)).resolves.toBeUndefined();
+        expect(await getEvidenceById('ev_file_err', db)).toBeUndefined();
+        expect(unlinkSpy).toHaveBeenCalledWith(fullPath);
+        expect(warnSpy).toHaveBeenCalled();
+      } finally {
+        unlinkSpy.mockRestore();
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('leaves both DB row and stored file intact when authorization fails', async () => {
+      const { filename, fullPath } = createStoredFile('del_unauth');
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO evidence (id, task_id, uploader_id, original_filename, stored_filename, file_path, content_type, file_size, evidence_type, description, created_at)
+        VALUES ('ev_file_unauth', 'task_main', 'usr_dev', 'test.txt', ?, ?, 'text/plain', 16, 'document', 'Test unauth', ?)
+      `).run(filename, `uploads/${filename}`, now);
+
+      await expect(deleteEvidence('ev_file_unauth', 'usr_dev2', MAIN, db)).rejects.toMatchObject({ statusCode: 403 });
+
+      expect(await getEvidenceById('ev_file_unauth', db)).toBeDefined();
+      expect(fs.existsSync(fullPath)).toBe(true);
     });
   });
 });

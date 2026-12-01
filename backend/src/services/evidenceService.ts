@@ -322,19 +322,6 @@ export async function deleteEvidence(
     throw httpError(403, 'Access denied: You are not authorized to delete this evidence.');
   }
 
-  // Delete file from disk if stored locally
-  if (evidence.stored_filename) {
-    const safeFilename = path.basename(evidence.stored_filename);
-    const fullPath = path.resolve(process.cwd(), 'uploads', safeFilename);
-    if (fs.existsSync(fullPath)) {
-      try {
-        fs.unlinkSync(fullPath);
-      } catch (err) {
-        console.warn(`Could not delete file from disk: ${fullPath}`, err);
-      }
-    }
-  }
-
   const statements: DbBatchStatement[] = [
     {
       sql: 'DELETE FROM evidence WHERE id = ?',
@@ -357,4 +344,23 @@ export async function deleteEvidence(
   }
 
   await db.batch(statements);
+
+  // Best-effort file removal after DB deletion, only if no other row references the file
+  if (evidence.stored_filename) {
+    const otherRef = await db.get<{ id: string }>(
+      'SELECT id FROM evidence WHERE stored_filename = ? LIMIT 1',
+      [evidence.stored_filename]
+    );
+    if (!otherRef) {
+      const safeFilename = path.basename(evidence.stored_filename);
+      const fullPath = path.resolve(process.cwd(), 'uploads', safeFilename);
+      if (fs.existsSync(fullPath)) {
+        try {
+          fs.unlinkSync(fullPath);
+        } catch (err) {
+          console.warn(`Could not delete file from disk: ${fullPath}`, err);
+        }
+      }
+    }
+  }
 }
