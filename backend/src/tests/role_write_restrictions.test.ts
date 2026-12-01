@@ -103,7 +103,7 @@ describe('Role write restrictions and effective roles in /me', () => {
       .set(auth('usr_admin'))
       .send({ role: 'admin' });
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(403);
     expect(res.body.error).toBe('Only workspace owners or super admins can assign the admin role.');
     expect(membershipRole('usr_target')).toBe('developer');
   });
@@ -114,7 +114,7 @@ describe('Role write restrictions and effective roles in /me', () => {
       .set(auth('usr_admin'))
       .send({ role: 'developer' });
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(403);
     expect(res.body.error).toBe('Access denied: Admins cannot change owner, super admin or admin accounts.');
     expect(membershipRole('usr_admin2')).toBe('admin');
   });

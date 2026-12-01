@@ -31,6 +31,12 @@ describe('Provisioned User Role Alignment with TaskAuthService.getPermissions', 
       VALUES ('wm_owner', 'ws_cindermarch', 'usr_owner', 'owner', 'active', ?)
       ON CONFLICT(workspace_id, user_id) DO NOTHING
     `).run(now);
+
+    db.prepare(`
+      INSERT INTO teams (id, workspace_id, name, slug, description, created_at, updated_at)
+      VALUES ('team_prov', 'ws_cindermarch', 'Provisioned Team', 'provisioned-team', 'Team for provisioned manager', ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(now, now);
   });
 
   afterEach(() => {
@@ -62,10 +68,11 @@ describe('Provisioned User Role Alignment with TaskAuthService.getPermissions', 
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
       const email = `user.${role}@cindermarch.studio`;
 
+      const teamId = role === 'team_manager' ? 'team_prov' : null;
       db.prepare(`
-        INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, status, invited_by, created_at, expires_at)
-        VALUES (?, 'ws_cindermarch', ?, ?, ?, 'pending', 'usr_owner', ?, ?)
-      `).run(`inv_${role}`, email, `tok_${role}`, role, now, expiresAt);
+        INSERT INTO workspace_invitations (id, workspace_id, email, invitation_token, role, team_id, status, invited_by, created_at, expires_at)
+        VALUES (?, 'ws_cindermarch', ?, ?, ?, ?, 'pending', 'usr_owner', ?, ?)
+      `).run(`inv_${role}`, email, `tok_${role}`, role, teamId, now, expiresAt);
 
       const user = await provisionInvitedUserByEmail(email, db);
       expect(user).not.toBeNull();

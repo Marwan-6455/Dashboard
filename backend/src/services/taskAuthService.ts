@@ -72,11 +72,11 @@ export class TaskAuthService {
     const memberRole = member.role;
     const isApexOwner = isPrimaryOwner || memberRole === 'owner';
     const isSuperAdmin = !isApexOwner && (memberRole === 'super_admin' || memberRole === 'admin');
-    const isTeamManager = !isApexOwner && !isSuperAdmin && memberRole === 'team_manager';
-    const isDeveloper = !isApexOwner && !isSuperAdmin && !isTeamManager;
+    const hasTeamManagerRole = !isApexOwner && !isSuperAdmin && memberRole === 'team_manager';
 
     const canManageAll = isApexOwner || isSuperAdmin;
 
+    let isTeamManager = false;
     let managedTeamIds: string[] = [];
     let managedProjectIds: string[] = [];
 
@@ -84,44 +84,31 @@ export class TaskAuthService {
       const allTeams = await db.all<any>('SELECT id, project_id FROM teams WHERE workspace_id = ?', [workspaceId]);
       managedTeamIds = allTeams.map((t) => t.id);
       managedProjectIds = Array.from(new Set(allTeams.map((t) => t.project_id).filter(Boolean)));
-    } else if (isTeamManager) {
+    } else if (hasTeamManagerRole) {
       // Find teams where user is manager in teams table OR has role='manager' in team_members
-      const explicitManagedTeams = await db.all<any>(`
+      const explicitManagedTeams = await db.all<{ id: string; project_id: string | null }>(`
         SELECT t.id, t.project_id
         FROM teams t
-        WHERE t.workspace_id = ? 
+        WHERE t.workspace_id = ?
           AND (
-            t.manager_id = ? 
-            OR t.id IN (SELECT tm.team_id FROM team_members tm WHERE tm.user_id = ? AND tm.role = 'manager')
+            t.manager_id = ?
+            OR EXISTS (
+              SELECT 1 FROM team_members tm
+              WHERE tm.team_id = t.id AND tm.user_id = ? AND tm.role = 'manager'
+            )
           )
       `, [workspaceId, userId, userId]);
 
-      const workspaceProjects = await db.all<any>('SELECT id FROM projects WHERE workspace_id = ? OR workspace_id IS NULL', [workspaceId]);
-      const validProjectIds = workspaceProjects.map((p) => p.id);
-
       if (explicitManagedTeams.length > 0) {
+        isTeamManager = true;
         managedTeamIds = explicitManagedTeams.map((t) => t.id);
-        managedProjectIds = validProjectIds;
-      } else {
-        // Check if member belongs to any team
-        const memberTeams = await db.all<any>(`
-          SELECT t.id, t.project_id
-          FROM teams t
-          JOIN team_members tm ON t.id = tm.team_id
-          WHERE t.workspace_id = ? AND tm.user_id = ?
-        `, [workspaceId, userId]);
-
-        if (memberTeams.length > 0) {
-          managedTeamIds = memberTeams.map((t) => t.id);
-          managedProjectIds = validProjectIds;
-        } else {
-          // If appointed workspace team_manager without team rows yet, they have general team management in workspace
-          const allTeams = await db.all<any>('SELECT id, project_id FROM teams WHERE workspace_id = ?', [workspaceId]);
-          managedTeamIds = allTeams.map((t) => t.id);
-          managedProjectIds = validProjectIds;
-        }
+        managedProjectIds = Array.from(
+          new Set(explicitManagedTeams.map((t) => t.project_id).filter((p): p is string => Boolean(p)))
+        );
       }
     }
+
+    const isDeveloper = !isApexOwner && !isSuperAdmin && !isTeamManager;
 
     return {
       userId,
@@ -165,7 +152,7 @@ export class TaskAuthService {
 
     if (perms.isTeamManager) {
       // Check team scope
-      if (taskData.teamId && perms.managedTeamIds.length > 0 && !perms.managedTeamIds.includes(taskData.teamId)) {
+      if (taskData.teamId && !perms.managedTeamIds.includes(taskData.teamId)) {
         return {
           allowed: false,
           statusCode: 403,
@@ -174,7 +161,7 @@ export class TaskAuthService {
       }
 
       // Check project scope
-      if (taskData.projectId && perms.managedProjectIds.length > 0 && !perms.managedProjectIds.includes(taskData.projectId)) {
+      if (taskData.projectId && !perms.managedProjectIds.includes(taskData.projectId)) {
         return {
           allowed: false,
           statusCode: 403,
@@ -268,7 +255,7 @@ export class TaskAuthService {
 
     if (perms.isTeamManager) {
       // Must manage the task's current team (if task is associated with a team)
-      if (existingTask.team_id && perms.managedTeamIds.length > 0 && !perms.managedTeamIds.includes(existingTask.team_id)) {
+      if (existingTask.team_id && !perms.managedTeamIds.includes(existingTask.team_id)) {
         return {
           allowed: false,
           statusCode: 403,
@@ -277,7 +264,7 @@ export class TaskAuthService {
       }
 
       // If moving to a new team, must manage target team
-      if (updates.teamId && perms.managedTeamIds.length > 0 && !perms.managedTeamIds.includes(updates.teamId)) {
+      if (updates.teamId && !perms.managedTeamIds.includes(updates.teamId)) {
         return {
           allowed: false,
           statusCode: 403,
@@ -286,7 +273,7 @@ export class TaskAuthService {
       }
 
       // Must manage task's project
-      if (existingTask.project_id && perms.managedProjectIds.length > 0 && !perms.managedProjectIds.includes(existingTask.project_id)) {
+      if (existingTask.project_id && !perms.managedProjectIds.includes(existingTask.project_id)) {
         return {
           allowed: false,
           statusCode: 403,
@@ -332,7 +319,7 @@ export class TaskAuthService {
     }
 
     if (perms.isTeamManager) {
-      if (existingTask.team_id && perms.managedTeamIds.length > 0 && perms.managedTeamIds.includes(existingTask.team_id)) {
+      if (existingTask.team_id && perms.managedTeamIds.includes(existingTask.team_id)) {
         return { allowed: true };
       }
       return {

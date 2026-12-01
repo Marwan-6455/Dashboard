@@ -113,10 +113,12 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     ];
 
     for (const t of teams) {
+      const isManaged = t.id === 'team_engine' || t.id === 'team_sound' || t.id === 'team_coding';
+      const projectId = t.id === 'team_coding' ? 'eclipsed' : 'terminal-6';
       db.prepare(`
-        INSERT OR REPLACE INTO teams (id, workspace_id, name, slug, description, project_id, created_at, updated_at)
-        VALUES (?, 'ws_cindermarch', ?, ?, 'Departmental studio team', 'terminal-6', ?, ?)
-      `).run(t.id, t.name, t.slug, now, now);
+        INSERT OR REPLACE INTO teams (id, workspace_id, name, slug, description, manager_id, project_id, created_at, updated_at)
+        VALUES (?, 'ws_cindermarch', ?, ?, 'Departmental studio team', ?, ?, ?, ?)
+      `).run(t.id, t.name, t.slug, isManaged ? mgrId : null, projectId, now, now);
     }
 
     // Setup Express App

@@ -652,28 +652,34 @@ export class AdminService {
     const ws = await db.get<any>('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?', [params.workspaceId]);
     const primaryOwnerId = ws?.primary_owner_id || ws?.owner_id;
 
+    const forbiddenError = (message: string): Error => {
+      const err: any = new Error(message);
+      err.statusCode = 403;
+      return err;
+    };
+
     // 1. Verify caller authorization
     const actorRoles = await getEffectiveRoles(params.actorId, params.workspaceId, db);
     const isOwnerTier = actorRoles.has('owner') || actorRoles.has('super_admin');
     const isAdminTier = actorRoles.has('admin');
     if (!isOwnerTier && !isAdminTier) {
-      throw new Error('Access denied: You do not have authority to change member roles.');
+      throw forbiddenError('Access denied: You do not have authority to change member roles.');
     }
 
     // 2. Irrevocable Apex Authority protection
     if (params.targetUserId === primaryOwnerId) {
-      throw new Error('The Irrevocable Apex Authority account cannot be demoted, suspended, or modified.');
+      throw forbiddenError('The Irrevocable Apex Authority account cannot be demoted, suspended, or modified.');
     }
 
     // 3. Super Admin & Owner elevations must use dedicated governance workflow
     if (params.newRole === 'super_admin' || params.newRole === 'owner') {
-      throw new Error("Super Admin or Primary Owner promotions must be executed through the dedicated 'Appoint Super Admin' governance procedure.");
+      throw forbiddenError("Super Admin or Primary Owner promotions must be executed through the dedicated 'Appoint Super Admin' governance procedure.");
     }
     if (!isInvitableRole(params.newRole)) {
       throw new Error('Role cannot be granted here.');
     }
     if (!isOwnerTier && params.newRole === 'admin') {
-      throw new Error('Only workspace owners or super admins can assign the admin role.');
+      throw forbiddenError('Only workspace owners or super admins can assign the admin role.');
     }
 
     // 4. Fetch target member and protect Super Admins from routine role changes
@@ -684,7 +690,7 @@ export class AdminService {
 
     const previousRole = currentMember.role;
     if (previousRole === 'super_admin') {
-      throw new Error("Super Admin accounts can only be revoked by the Primary Owner through the dedicated Super Admin Governance portal.");
+      throw forbiddenError("Super Admin accounts can only be revoked by the Primary Owner through the dedicated Super Admin Governance portal.");
     }
     if (!isOwnerTier) {
       const targetRoles = await getEffectiveRoles(params.targetUserId, params.workspaceId, db);
@@ -693,7 +699,7 @@ export class AdminService {
         targetRoles.has('super_admin') ||
         targetRoles.has('admin')
       ) {
-        throw new Error('Access denied: Admins cannot change owner, super admin or admin accounts.');
+        throw forbiddenError('Access denied: Admins cannot change owner, super admin or admin accounts.');
       }
     }
 

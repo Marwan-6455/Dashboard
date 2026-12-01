@@ -1158,7 +1158,7 @@ describe('Batch 1 services golden characterization', () => {
           isDeveloper: false,
           canManageAll: false,
           managedTeamIds: ['team_engine'],
-          managedProjectIds: ['eclipsed', 'terminal-6'],
+          managedProjectIds: ['terminal-6'],
         },
         usr_dev: {
           userId: 'usr_dev',

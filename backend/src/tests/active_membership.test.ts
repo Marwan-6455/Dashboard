@@ -160,6 +160,12 @@ describe('Active workspace membership gate for task permissions', () => {
     expect(admin.isApexOwner).toBe(false);
     expect(admin.canManageAll).toBe(true);
 
+    const now = '2026-11-01T10:00:00.000Z';
+    db.prepare(`
+      INSERT INTO teams (id, workspace_id, name, slug, description, manager_id, project_id, created_at, updated_at)
+      VALUES ('team_mgr', ?, 'Managed Team', 'managed-team', 'Team managed by usr_mgr', 'usr_mgr', 'terminal-6', ?, ?)
+    `).run(WS, now, now);
+
     const manager = await TaskAuthService.getPermissions('usr_mgr', WS, db);
     expect(manager.isActiveMember).toBe(true);
     expect(manager.isTeamManager).toBe(true);

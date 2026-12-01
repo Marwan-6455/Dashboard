@@ -227,7 +227,10 @@ adminRouter.post('/members/:id/role', asyncHandler(async (req: AuthenticatedRequ
     });
     res.json(result);
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode <= 599
+      ? err.statusCode
+      : 400;
+    res.status(status).json({ error: err.message });
   }
 }));
 
@@ -302,7 +305,10 @@ adminRouter.post('/members/:id/reassign-tasks', asyncHandler(async (req: Authent
     });
     res.json(result);
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode <= 599
+      ? err.statusCode
+      : 400;
+    res.status(status).json({ error: err.message });
   }
 }));
 
@@ -357,7 +363,10 @@ adminRouter.post('/pending-approvals/:id/reject', asyncHandler(async (req: Authe
     });
     res.json(result);
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode <= 599
+      ? err.statusCode
+      : 400;
+    res.status(status).json({ error: err.message });
   }
 }));
 
@@ -379,6 +388,9 @@ adminRouter.get('/audit-log', asyncHandler(async (req: AuthenticatedRequest, res
     });
     res.json(result);
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode <= 599
+      ? err.statusCode
+      : 400;
+    res.status(status).json({ error: err.message });
   }
 }));

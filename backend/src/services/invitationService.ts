@@ -203,13 +203,14 @@ export function acceptInvitationForUser(
   ];
 
   if (inv.team_id) {
+    const teamMemberRole = inv.role === 'team_manager' ? 'manager' : 'member';
     statements.push({
       sql: `
         INSERT OR IGNORE INTO team_members (id, team_id, user_id, role, joined_at)
-        SELECT ?, ?, ?, 'member', ?
+        SELECT ?, ?, ?, ?, ?
         WHERE ${bothGuards}
       `,
-      params: [`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, now, inv.id, membershipId]
+      params: [`tm_${uuidv4().slice(0, 8)}`, inv.team_id, userId, teamMemberRole, now, inv.id, membershipId]
     });
   }
 
