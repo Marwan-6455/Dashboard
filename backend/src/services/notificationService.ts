@@ -1,9 +1,31 @@
 import { v4 as uuidv4 } from 'uuid';
 import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
-import type { Db } from '../db/db.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
 import { NotificationItem } from '../types/index.js';
+
+export interface NotificationParams {
+  userId: string;
+  type: NotificationItem['type'];
+  title: string;
+  message: string;
+  relatedTaskId?: string | null;
+}
+
+export function buildNotificationStatement(params: NotificationParams): DbBatchStatement {
+  const id = `notif_${Date.now()}_${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const taskId = params.relatedTaskId || null;
+
+  return {
+    sql: `
+    INSERT INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+  `,
+    params: [id, params.userId, params.type, params.title, params.message, taskId, now]
+  };
+}
 
 export async function createNotification(
   userIdOrOptions: string | {
@@ -42,13 +64,25 @@ export async function createNotification(
     db = asDb(dbPassed || getDb());
   }
 
-  const id = `notif_${Date.now()}_${uuidv4().slice(0, 8)}`;
-  const now = new Date().toISOString();
+  const built = buildNotificationStatement({
+    userId,
+    type,
+    title: notifTitle,
+    message: notifMessage,
+    relatedTaskId: taskId
+  });
 
-  await db.run(`
-    INSERT INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-  `, [id, userId, type, notifTitle, notifMessage, taskId, now]);
+  await db.run(built.sql, built.params);
+
+  const [id, , , , , , now] = built.params as [
+    string,
+    string,
+    NotificationItem['type'],
+    string,
+    string,
+    string | null,
+    string
+  ];
 
   return {
     id,

@@ -3,6 +3,8 @@ import request from 'supertest';
 import { DatabaseSync } from 'node:sqlite';
 import { app } from '../app.js';
 import { setDbForTesting } from '../db/connection.js';
+import type { Db } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { runMigrations } from '../db/migrations.js';
 import { devAuthHeaders, enableDevAuth } from './helpers/devAuth.js';
 import {
@@ -509,6 +511,126 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
 
       const afterPolicy = testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action = 'strike_policy_updated'").get() as any;
       expect(afterPolicy.c).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  describe('6. Atomic Audit Batch & Failure Injection', () => {
+    function makeFailingAuditDb(raw: DatabaseSync): Db {
+      const realDb = asDb(raw);
+      return {
+        get: (sql, params) => realDb.get(sql, params),
+        all: (sql, params) => realDb.all(sql, params),
+        run: (sql, params) => realDb.run(sql, params),
+        exec: (sql) => realDb.exec(sql),
+        batch: (statements) => {
+          const broken = statements.map((stmt) =>
+            stmt.sql.includes('INSERT INTO activity_events')
+              ? { sql: 'INSERT INTO activity_events (nonexistent_col) VALUES (?)', params: ['boom'] }
+              : stmt
+          );
+          return realDb.batch(broken);
+        }
+      };
+    }
+
+    function insertStrike(id: string, userId: string, taskId: string, status = 'active') {
+      const now = new Date().toISOString();
+      testDb.prepare(`
+        INSERT INTO strikes (id, workspace_id, user_id, task_id, applicable_deadline, reason, status, policy_snapshot_json, idempotency_key, detected_at, created_at, updated_at)
+        VALUES (?, 'ws_cindermarch', ?, ?, ?, 'Missed deadline', ?, '{}', ?, ?, ?, ?)
+      `).run(id, userId, taskId, now, status, id, now, now, now);
+    }
+
+    it('pre-batch metadata active count matches post-change activeStrikes for reverse, excuse, and dispute review', async () => {
+      const t1 = await createTask({ title: 'T1', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-01T12:00:00Z' }, 'usr_lead', testDb);
+      const t2 = await createTask({ title: 'T2', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-02T12:00:00Z' }, 'usr_lead', testDb);
+      const t3 = await createTask({ title: 'T3', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-03T12:00:00Z' }, 'usr_lead', testDb);
+
+      insertStrike('str_cnt_1', 'usr_yehia', t1.id, 'active');
+      insertStrike('str_cnt_2', 'usr_yehia', t2.id, 'active');
+      insertStrike('str_cnt_3', 'usr_yehia', t3.id, 'disputed');
+
+      const rev = await reverseStrike('str_cnt_1', 'usr_lead', 'Reversed', testDb);
+      const revAct = testDb.prepare("SELECT metadata_json FROM activity_events WHERE action = 'strike_reversed' ORDER BY created_at DESC LIMIT 1").get() as { metadata_json: string };
+      expect(JSON.parse(revAct.metadata_json).newActiveCount).toBe(rev.activeStrikes);
+
+      const exc = await excuseStrike('str_cnt_2', 'usr_lead', 'Excused', testDb);
+      const excAct = testDb.prepare("SELECT metadata_json FROM activity_events WHERE action = 'strike_excused' ORDER BY created_at DESC LIMIT 1").get() as { metadata_json: string };
+      expect(JSON.parse(excAct.metadata_json).newActiveCount).toBe(exc.activeStrikes);
+
+      const rej = await reviewStrikeDispute('str_cnt_3', 'usr_lead', 'reject', 'Rejected', testDb);
+      const rejAct = testDb.prepare("SELECT metadata_json FROM activity_events WHERE action = 'strike_dispute_reject' ORDER BY created_at DESC LIMIT 1").get() as { metadata_json: string };
+      expect(JSON.parse(rejAct.metadata_json).activeStrikes).toBe(rej.activeStrikes);
+    });
+
+    it('rolls back all writes when the activity statement fails for every admin strike mutation', async () => {
+      const failingDb = makeFailingAuditDb(testDb);
+      const task = await createTask(
+        { title: 'Rollback Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+
+      insertStrike('str_rb_active', 'usr_yehia', task.id, 'active');
+      insertStrike('str_rb_disputed', 'usr_yehia', task.id, 'disputed');
+
+      testDb.prepare("UPDATE workspace_members SET is_suspended = 1 WHERE workspace_id = 'ws_cindermarch' AND user_id = 'usr_yehia'").run();
+      testDb.prepare(`
+        INSERT INTO workspace_suspensions (id, workspace_id, user_id, strike_count_at_suspension, status, reason, suspended_at)
+        VALUES ('susp_rb', 'ws_cindermarch', 'usr_yehia', 5, 'active', 'Threshold', ?)
+      `).run(new Date().toISOString());
+
+      // 1. updateStrikePolicy
+      await expect(updateStrikePolicy('ws_cindermarch', { strike_threshold: 9 }, 'usr_lead', failingDb)).rejects.toThrow();
+      expect((await getStrikePolicy('ws_cindermarch', testDb)).strike_threshold).toBe(5);
+
+      // 2. reverseStrike
+      await expect(reverseStrike('str_rb_active', 'usr_lead', 'Reason', failingDb)).rejects.toThrow();
+      expect((testDb.prepare("SELECT status FROM strikes WHERE id = 'str_rb_active'").get() as any).status).toBe('active');
+
+      // 3. excuseStrike
+      await expect(excuseStrike('str_rb_active', 'usr_lead', 'Reason', failingDb)).rejects.toThrow();
+      expect((testDb.prepare("SELECT status FROM strikes WHERE id = 'str_rb_active'").get() as any).status).toBe('active');
+
+      // 4. submitStrikeDispute
+      await expect(submitStrikeDispute('str_rb_active', 'usr_yehia', 'Appeal', failingDb)).rejects.toThrow();
+      expect((testDb.prepare("SELECT status FROM strikes WHERE id = 'str_rb_active'").get() as any).status).toBe('active');
+
+      // 5. reviewStrikeDispute
+      await expect(reviewStrikeDispute('str_rb_disputed', 'usr_lead', 'approve', 'Notes', failingDb)).rejects.toThrow();
+      expect((testDb.prepare("SELECT status FROM strikes WHERE id = 'str_rb_disputed'").get() as any).status).toBe('disputed');
+
+      // 6. reinstateMember
+      await expect(reinstateMember('ws_cindermarch', 'usr_yehia', 'usr_lead', 'Reinstate', failingDb)).rejects.toThrow();
+      expect((testDb.prepare("SELECT is_suspended FROM workspace_members WHERE workspace_id = 'ws_cindermarch' AND user_id = 'usr_yehia'").get() as any).is_suspended).toBe(1);
+      expect((testDb.prepare("SELECT status FROM workspace_suspensions WHERE id = 'susp_rb'").get() as any).status).toBe('active');
+
+      // 7. extendTaskDeadline
+      await expect(extendTaskDeadline(task.id, 'usr_lead', '2026-12-20T12:00:00Z', 'More time', failingDb)).rejects.toThrow();
+      expect((testDb.prepare('SELECT extended_deadline FROM tasks WHERE id = ?').get(task.id) as any).extended_deadline).toBeNull();
+
+      // 8. exemptTaskDeadline
+      await expect(exemptTaskDeadline(task.id, 'usr_lead', 'Exempt', failingDb)).rejects.toThrow();
+      expect((testDb.prepare('SELECT is_deadline_exempt FROM tasks WHERE id = ?').get(task.id) as any).is_deadline_exempt).toBe(0);
+    });
+
+    it('two sequential reviewStrikeDispute calls on the same strike: second throws and writes no second activity row', async () => {
+      const task = await createTask(
+        { title: 'Seq Review Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      insertStrike('str_seq', 'usr_yehia', task.id, 'disputed');
+
+      await reviewStrikeDispute('str_seq', 'usr_lead', 'approve', 'Approved first', testDb);
+      const countAfterFirst = (testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action LIKE 'strike_dispute_%'").get() as any).c;
+      expect(countAfterFirst).toBe(1);
+
+      await expect(reviewStrikeDispute('str_seq', 'usr_lead', 'reject', 'Second attempt', testDb)).rejects.toThrow(
+        'Strike is not in disputed status.'
+      );
+      const countAfterSecond = (testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action LIKE 'strike_dispute_%'").get() as any).c;
+      expect(countAfterSecond).toBe(1);
     });
   });
 });

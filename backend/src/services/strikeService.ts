@@ -4,8 +4,8 @@ import { getDb } from '../db/connection.js';
 import type { Db } from '../db/db.js';
 import { asDb, unwrapRaw } from '../db/sqliteDb.js';
 import { parseDeadline } from './reminderScheduler.js';
-import { createNotification } from './notificationService.js';
-import { recordActivity } from './activityService.js';
+import { createNotification, buildNotificationStatement } from './notificationService.js';
+import { recordActivity, buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
 import {
   Strike,
   StrikePolicy,
@@ -66,8 +66,9 @@ export async function updateStrikePolicy(
   workspaceId: string,
   updates: Partial<StrikePolicy>,
   adminId: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<StrikePolicy> {
+  const db = asDb(dbInput);
   const current = await getStrikePolicy(workspaceId, db);
   const updated: StrikePolicy = {
     ...current,
@@ -79,20 +80,24 @@ export async function updateStrikePolicy(
   };
 
   const now = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO settings (key, value_json, updated_at)
-    VALUES ('strike_policy', ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-  `).run(JSON.stringify(updated), now);
-
-  await recordActivity({
-    actorId: adminId,
-    action: 'strike_policy_updated',
-    previousValue: JSON.stringify(current),
-    newValue: JSON.stringify(updated),
-    source: 'application',
-    metadata: { workspaceId }
-  }, db);
+  await db.batch([
+    {
+      sql: `
+        INSERT INTO settings (key, value_json, updated_at)
+        VALUES ('strike_policy', ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+      `,
+      params: [JSON.stringify(updated), now]
+    },
+    buildActivityStatement({
+      actorId: adminId,
+      action: 'strike_policy_updated',
+      previousValue: JSON.stringify(current),
+      newValue: JSON.stringify(updated),
+      source: 'application',
+      metadata: { workspaceId }
+    })
+  ]);
 
   return updated;
 }
@@ -562,48 +567,56 @@ export async function reverseStrike(
   strikeId: string,
   adminId: string,
   reversalReason: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<{ strike: Strike; activeStrikes: number }> {
   if (!reversalReason || !reversalReason.trim()) {
     throw new Error('A documented reason is required to reverse a strike.');
   }
 
-  const strike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as Strike | undefined;
+  const db = asDb(dbInput);
+  const strike = await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]);
   if (!strike) {
     throw new Error('Strike not found.');
   }
 
+  const otherActiveRow = await db.get<{ count: number }>(
+    "SELECT COUNT(*) as count FROM strikes WHERE workspace_id = ? AND user_id = ? AND status = 'active' AND id != ?",
+    [strike.workspace_id, strike.user_id, strikeId]
+  );
+  const expectedActiveCount = otherActiveRow ? Number(otherActiveRow.count) : 0;
+
   const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE strikes
-    SET status = 'reversed',
-        reversed_by = ?,
-        reversed_at = ?,
-        reversal_reason = ?,
-        updated_at = ?
-    WHERE id = ?
-  `).run(adminId, now, reversalReason.trim(), now, strikeId);
+  await db.batch([
+    {
+      sql: `
+        UPDATE strikes
+        SET status = 'reversed',
+            reversed_by = ?,
+            reversed_at = ?,
+            reversal_reason = ?,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      params: [adminId, now, reversalReason.trim(), now, strikeId]
+    },
+    buildActivityStatement({
+      actorId: adminId,
+      action: 'strike_reversed',
+      relatedTaskId: strike.task_id,
+      previousValue: strike.status,
+      newValue: 'reversed',
+      source: 'application',
+      metadata: {
+        strikeId,
+        userId: strike.user_id,
+        reversalReason: reversalReason.trim(),
+        newActiveCount: expectedActiveCount
+      }
+    })
+  ]);
 
-  // Recompute active strikes
   const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
-
-  // Record activity
-  await recordActivity({
-    actorId: adminId,
-    action: 'strike_reversed',
-    relatedTaskId: strike.task_id,
-    previousValue: strike.status,
-    newValue: 'reversed',
-    source: 'application',
-    metadata: {
-      strikeId,
-      userId: strike.user_id,
-      reversalReason: reversalReason.trim(),
-      newActiveCount: activeStrikes
-    }
-  }, db);
-
-  const updatedStrike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as unknown as Strike;
+  const updatedStrike = (await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]))!;
   return { strike: updatedStrike, activeStrikes };
 }
 
@@ -614,41 +627,51 @@ export async function excuseStrike(
   strikeId: string,
   adminId: string,
   reason: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<{ strike: Strike; activeStrikes: number }> {
   if (!reason || !reason.trim()) {
     throw new Error('A documented reason is required to excuse a strike.');
   }
 
-  const strike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as Strike | undefined;
+  const db = asDb(dbInput);
+  const strike = await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]);
   if (!strike) {
     throw new Error('Strike not found.');
   }
 
+  const otherActiveRow = await db.get<{ count: number }>(
+    "SELECT COUNT(*) as count FROM strikes WHERE workspace_id = ? AND user_id = ? AND status = 'active' AND id != ?",
+    [strike.workspace_id, strike.user_id, strikeId]
+  );
+  const expectedActiveCount = otherActiveRow ? Number(otherActiveRow.count) : 0;
+
   const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE strikes
-    SET status = 'excused',
-        reviewed_by = ?,
-        reviewed_at = ?,
-        appeal_outcome = ?,
-        updated_at = ?
-    WHERE id = ?
-  `).run(adminId, now, reason.trim(), now, strikeId);
+  await db.batch([
+    {
+      sql: `
+        UPDATE strikes
+        SET status = 'excused',
+            reviewed_by = ?,
+            reviewed_at = ?,
+            appeal_outcome = ?,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      params: [adminId, now, reason.trim(), now, strikeId]
+    },
+    buildActivityStatement({
+      actorId: adminId,
+      action: 'strike_excused',
+      relatedTaskId: strike.task_id,
+      previousValue: strike.status,
+      newValue: 'excused',
+      source: 'application',
+      metadata: { strikeId, reason: reason.trim(), newActiveCount: expectedActiveCount }
+    })
+  ]);
 
   const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
-
-  await recordActivity({
-    actorId: adminId,
-    action: 'strike_excused',
-    relatedTaskId: strike.task_id,
-    previousValue: strike.status,
-    newValue: 'excused',
-    source: 'application',
-    metadata: { strikeId, reason: reason.trim(), newActiveCount: activeStrikes }
-  }, db);
-
-  const updatedStrike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as unknown as Strike;
+  const updatedStrike = (await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]))!;
   return { strike: updatedStrike, activeStrikes };
 }
 
@@ -659,13 +682,14 @@ export async function submitStrikeDispute(
   strikeId: string,
   userId: string,
   appealReason: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<Strike> {
   if (!appealReason || !appealReason.trim()) {
     throw new Error('Please provide a reason for disputing this strike.');
   }
 
-  const strike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as Strike | undefined;
+  const db = asDb(dbInput);
+  const strike = await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]);
   if (!strike) {
     throw new Error('Strike not found.');
   }
@@ -677,25 +701,37 @@ export async function submitStrikeDispute(
   }
 
   const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE strikes
-    SET status = 'disputed',
-        appeal_reason = ?,
-        appealed_at = ?,
-        updated_at = ?
-    WHERE id = ?
-  `).run(appealReason.trim(), now, now, strikeId);
+  const results = await db.batch([
+    {
+      sql: `
+        UPDATE strikes
+        SET status = 'disputed',
+            appeal_reason = ?,
+            appealed_at = ?,
+            updated_at = ?
+        WHERE id = ? AND status = 'active'
+      `,
+      params: [appealReason.trim(), now, now, strikeId]
+    },
+    buildGuardedActivityStatement(
+      {
+        actorId: userId,
+        action: 'strike_disputed',
+        relatedTaskId: strike.task_id,
+        newValue: appealReason.trim(),
+        source: 'application',
+        metadata: { strikeId }
+      },
+      'changes() = 1'
+    )
+  ]);
 
-  await recordActivity({
-    actorId: userId,
-    action: 'strike_disputed',
-    relatedTaskId: strike.task_id,
-    newValue: appealReason.trim(),
-    source: 'application',
-    metadata: { strikeId }
-  }, db);
+  if (results[0]?.changes === 0) {
+    const latest = await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]);
+    throw new Error(`Cannot dispute strike with status '${latest?.status ?? strike.status}'.`);
+  }
 
-  return db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as unknown as Strike;
+  return (await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]))!;
 }
 
 /**
@@ -706,9 +742,10 @@ export async function reviewStrikeDispute(
   adminId: string,
   action: 'approve' | 'reject',
   notes: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<{ strike: Strike; activeStrikes: number }> {
-  const strike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as Strike | undefined;
+  const db = asDb(dbInput);
+  const strike = await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]);
   if (!strike) {
     throw new Error('Strike not found.');
   }
@@ -718,45 +755,60 @@ export async function reviewStrikeDispute(
 
   const now = new Date().toISOString();
   const nextStatus: StrikeStatus = action === 'approve' ? 'reversed' : 'active';
-
-  db.prepare(`
-    UPDATE strikes
-    SET status = ?,
-        reviewed_by = ?,
-        reviewed_at = ?,
-        appeal_outcome = ?,
-        reversed_by = CASE WHEN ? = 'approve' THEN ? ELSE reversed_by END,
-        reversed_at = CASE WHEN ? = 'approve' THEN ? ELSE reversed_at END,
-        reversal_reason = CASE WHEN ? = 'approve' THEN ? ELSE reversal_reason END,
-        updated_at = ?
-    WHERE id = ?
-  `).run(
-    nextStatus,
-    adminId,
-    now,
-    notes,
-    action,
-    adminId,
-    action,
-    now,
-    action,
-    notes,
-    now,
-    strikeId
+  const otherActiveRow = await db.get<{ count: number }>(
+    "SELECT COUNT(*) as count FROM strikes WHERE workspace_id = ? AND user_id = ? AND status = 'active' AND id != ?",
+    [strike.workspace_id, strike.user_id, strikeId]
   );
+  const expectedActiveStrikes = (otherActiveRow ? Number(otherActiveRow.count) : 0) + (nextStatus === 'active' ? 1 : 0);
+
+  const results = await db.batch([
+    {
+      sql: `
+        UPDATE strikes
+        SET status = ?,
+            reviewed_by = ?,
+            reviewed_at = ?,
+            appeal_outcome = ?,
+            reversed_by = CASE WHEN ? = 'approve' THEN ? ELSE reversed_by END,
+            reversed_at = CASE WHEN ? = 'approve' THEN ? ELSE reversed_at END,
+            reversal_reason = CASE WHEN ? = 'approve' THEN ? ELSE reversal_reason END,
+            updated_at = ?
+        WHERE id = ? AND status = 'disputed'
+      `,
+      params: [
+        nextStatus,
+        adminId,
+        now,
+        notes,
+        action,
+        adminId,
+        action,
+        now,
+        action,
+        notes,
+        now,
+        strikeId
+      ]
+    },
+    buildGuardedActivityStatement(
+      {
+        actorId: adminId,
+        action: `strike_dispute_${action}`,
+        relatedTaskId: strike.task_id,
+        newValue: action,
+        source: 'application',
+        metadata: { strikeId, notes, activeStrikes: expectedActiveStrikes }
+      },
+      'changes() = 1'
+    )
+  ]);
+
+  if (results[0]?.changes === 0) {
+    throw new Error('Strike is not in disputed status.');
+  }
 
   const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
-
-  await recordActivity({
-    actorId: adminId,
-    action: `strike_dispute_${action}`,
-    relatedTaskId: strike.task_id,
-    newValue: action,
-    source: 'application',
-    metadata: { strikeId, notes, activeStrikes }
-  }, db);
-
-  const updatedStrike = db.prepare('SELECT * FROM strikes WHERE id = ?').get(strikeId) as unknown as Strike;
+  const updatedStrike = (await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]))!;
   return { strike: updatedStrike, activeStrikes };
 }
 
@@ -768,58 +820,60 @@ export async function reinstateMember(
   userId: string,
   adminId: string,
   reason: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<{ success: boolean; activeStrikes: number; message: string }> {
   if (!reason || !reason.trim()) {
     throw new Error('A documented reason is required to reinstate a suspended member.');
   }
 
+  const db = asDb(dbInput);
   const now = new Date().toISOString();
-
-  // Update workspace_members
-  db.prepare(`
-    UPDATE workspace_members
-    SET is_suspended = 0,
-        reinstated_at = ?,
-        reinstated_by = ?,
-        reinstatement_reason = ?
-    WHERE workspace_id = ? AND user_id = ?
-  `).run(now, adminId, reason.trim(), workspaceId, userId);
-
-  // Update workspace_suspensions
-  db.prepare(`
-    UPDATE workspace_suspensions
-    SET status = 'reinstated',
-        reinstated_at = ?,
-        reinstated_by = ?,
-        reinstatement_reason = ?
-    WHERE workspace_id = ? AND user_id = ? AND status = 'active'
-  `).run(now, adminId, reason.trim(), workspaceId, userId);
-
   const activeStrikes = await calculateActiveStrikes(workspaceId, userId, db);
 
-  await recordActivity({
-    actorId: adminId,
-    action: 'member_reinstated',
-    previousValue: 'suspended',
-    newValue: 'active',
-    source: 'application',
-    metadata: {
-      workspaceId,
+  await db.batch([
+    {
+      sql: `
+        UPDATE workspace_members
+        SET is_suspended = 0,
+            reinstated_at = ?,
+            reinstated_by = ?,
+            reinstatement_reason = ?
+        WHERE workspace_id = ? AND user_id = ?
+      `,
+      params: [now, adminId, reason.trim(), workspaceId, userId]
+    },
+    {
+      sql: `
+        UPDATE workspace_suspensions
+        SET status = 'reinstated',
+            reinstated_at = ?,
+            reinstated_by = ?,
+            reinstatement_reason = ?
+        WHERE workspace_id = ? AND user_id = ? AND status = 'active'
+      `,
+      params: [now, adminId, reason.trim(), workspaceId, userId]
+    },
+    buildActivityStatement({
+      actorId: adminId,
+      action: 'member_reinstated',
+      previousValue: 'suspended',
+      newValue: 'active',
+      source: 'application',
+      metadata: {
+        workspaceId,
+        userId,
+        reason: reason.trim(),
+        activeStrikes
+      }
+    }),
+    buildNotificationStatement({
       userId,
-      reason: reason.trim(),
-      activeStrikes
-    }
-  }, db);
-
-  // In-app notification
-  await createNotification({
-    userId,
-    type: 'overdue_warning',
-    title: 'Workspace Membership Reinstated',
-    message: `Your Cindermarch workspace access has been reinstated. Reason: ${reason.trim()}`,
-    relatedTaskId: null
-  }, db);
+      type: 'overdue_warning',
+      title: 'Workspace Membership Reinstated',
+      message: `Your Cindermarch workspace access has been reinstated. Reason: ${reason.trim()}`,
+      relatedTaskId: null
+    })
+  ]);
 
   return {
     success: true,
@@ -836,35 +890,40 @@ export async function extendTaskDeadline(
   adminId: string,
   newDeadline: string,
   reason: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<any> {
   if (!newDeadline) throw new Error('New deadline date is required.');
   if (!reason || !reason.trim()) throw new Error('A documented reason is required to approve a deadline extension.');
 
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as any;
+  const db = asDb(dbInput);
+  const task = await db.get<any>('SELECT * FROM tasks WHERE id = ?', [taskId]);
   if (!task) throw new Error('Task not found.');
 
   const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE tasks
-    SET extended_deadline = ?,
-        deadline_extension_reason = ?,
-        deadline_extension_approved_by = ?,
-        updated_at = ?
-    WHERE id = ?
-  `).run(newDeadline, reason.trim(), adminId, now, taskId);
+  await db.batch([
+    {
+      sql: `
+        UPDATE tasks
+        SET extended_deadline = ?,
+            deadline_extension_reason = ?,
+            deadline_extension_approved_by = ?,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      params: [newDeadline, reason.trim(), adminId, now, taskId]
+    },
+    buildActivityStatement({
+      actorId: adminId,
+      action: 'deadline_extended',
+      relatedTaskId: taskId,
+      previousValue: task.extended_deadline || task.deadline,
+      newValue: newDeadline,
+      source: 'application',
+      metadata: { reason: reason.trim() }
+    })
+  ]);
 
-  await recordActivity({
-    actorId: adminId,
-    action: 'deadline_extended',
-    relatedTaskId: taskId,
-    previousValue: task.extended_deadline || task.deadline,
-    newValue: newDeadline,
-    source: 'application',
-    metadata: { reason: reason.trim() }
-  }, db);
-
-  return db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+  return await db.get<any>('SELECT * FROM tasks WHERE id = ?', [taskId]);
 }
 
 /**
@@ -874,31 +933,36 @@ export async function exemptTaskDeadline(
   taskId: string,
   adminId: string,
   reason: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<any> {
   if (!reason || !reason.trim()) throw new Error('A documented reason is required to exempt a task deadline.');
 
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as any;
+  const db = asDb(dbInput);
+  const task = await db.get<any>('SELECT * FROM tasks WHERE id = ?', [taskId]);
   if (!task) throw new Error('Task not found.');
 
   const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE tasks
-    SET is_deadline_exempt = 1,
-        deadline_exemption_reason = ?,
-        deadline_exempt_approved_by = ?,
-        updated_at = ?
-    WHERE id = ?
-  `).run(reason.trim(), adminId, now, taskId);
+  await db.batch([
+    {
+      sql: `
+        UPDATE tasks
+        SET is_deadline_exempt = 1,
+            deadline_exemption_reason = ?,
+            deadline_exempt_approved_by = ?,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      params: [reason.trim(), adminId, now, taskId]
+    },
+    buildActivityStatement({
+      actorId: adminId,
+      action: 'deadline_exempted',
+      relatedTaskId: taskId,
+      newValue: reason.trim(),
+      source: 'application',
+      metadata: { reason: reason.trim() }
+    })
+  ]);
 
-  await recordActivity({
-    actorId: adminId,
-    action: 'deadline_exempted',
-    relatedTaskId: taskId,
-    newValue: reason.trim(),
-    source: 'application',
-    metadata: { reason: reason.trim() }
-  }, db);
-
-  return db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+  return await db.get<any>('SELECT * FROM tasks WHERE id = ?', [taskId]);
 }
