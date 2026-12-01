@@ -114,7 +114,7 @@ describe('Cindermarch Studio Operating System Platform Services', () => {
     it('updates asset status and pipeline stage', async () => {
       const newAsset = await AssetService.createAsset({
         id: `ast_test_${Date.now()}`,
-        project_id: 'blue-note-lounge',
+        project_id: 'eclipsed',
         name: 'Brass Ashtray',
         category: '3d_model',
         owner_id: 'usr_joe',
