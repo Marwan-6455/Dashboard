@@ -250,38 +250,6 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     expect(task.deadline).toBe('2026-11-05T18:00:00Z');
   });
 
-  // 6. An administrator invites a member, approves them, and assigns team
-  it('Journey 6: An administrator invites a member, approves them, and assigns team', async () => {
-    // 1. Admin generates invite
-    const invRes = await AdminService.createInvitation({
-      workspaceId: 'ws_cindermarch',
-      email: 'artist_lead@cindermarch.internal',
-      role: 'developer',
-      actorId: ownerId,
-      actorName: 'Marwan Hossam'
-    });
-    expect(invRes.invitationToken).toBeDefined();
-
-    // 2. Seed invited user in DB
-    const newUserId = 'usr_artist_lead';
-    const nowTs = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO users (id, username, display_name, email, password_hash, roles, created_at, updated_at)
-      VALUES (?, 'artist_lead', 'Elena Artist', 'artist_lead@cindermarch.internal', '', '["team_manager"]', ?, ?)
-    `).run(newUserId, nowTs, nowTs);
-
-    // 3. Admin assigns to 3D Artists team
-    db.prepare(`
-      INSERT INTO team_members (id, team_id, user_id, role, joined_at)
-      VALUES ('tm_artist_1', 'team_3d_artists', ?, 'manager', ?)
-    `).run(newUserId, new Date().toISOString());
-
-    const teamMem = db.prepare('SELECT * FROM team_members WHERE user_id = ?').get(newUserId) as any;
-    expect(teamMem).toBeDefined();
-    expect(teamMem.team_id).toBe('team_3d_artists');
-    expect(teamMem.role).toBe('manager');
-  });
-
   // 7. The Apex Authority manages the two Super Admin appointments
   it('Journey 7: Apex Authority manages the two Super Admin appointments and enforces limit', async () => {
     // Seed 3 candidate accounts

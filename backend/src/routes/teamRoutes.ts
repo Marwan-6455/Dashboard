@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { getDb } from '../db/connection.js';
 import { AuthenticatedRequest, authMiddleware } from '../middleware/auth.js';
 import { getEffectiveRoles } from '../services/effectiveRoles.js';
+import { isInvitableRole } from '../services/invitationService.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
@@ -524,11 +525,34 @@ teamRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Res
   const newDisplayName = displayName?.trim() || user.display_name;
   let newRoles = user.roles;
   if (roles && Array.isArray(roles) && isOwnerOrAdmin) {
-    const filteredRoles = roles.filter((r: string) => r !== 'super_admin' && r !== 'owner');
-    const existingRoles = JSON.parse(user.roles || '[]');
-    if (existingRoles.includes('owner')) filteredRoles.unshift('owner');
-    if (existingRoles.includes('super_admin')) filteredRoles.unshift('super_admin');
-    newRoles = JSON.stringify(filteredRoles);
+    const requestedRoles: string[] = roles;
+    const canGrantAdmin = effectiveRoles.has('owner') || effectiveRoles.has('super_admin');
+    const hasDisallowedRole = requestedRoles.some(
+      (r) =>
+        typeof r !== 'string' ||
+        r === 'owner' ||
+        r === 'super_admin' ||
+        !isInvitableRole(r) ||
+        (r === 'admin' && !canGrantAdmin)
+    );
+    if (hasDisallowedRole) {
+      res.status(400).json({ error: 'Role cannot be granted here.' });
+      return;
+    }
+
+    if (!canGrantAdmin && targetId !== req.user!.id) {
+      const targetRoles = await getEffectiveRoles(targetId, workspaceId, db);
+      if (
+        targetRoles.has('owner') ||
+        targetRoles.has('super_admin') ||
+        targetRoles.has('admin')
+      ) {
+        res.status(403).json({ error: 'Not authorized to update this user.' });
+        return;
+      }
+    }
+
+    newRoles = JSON.stringify(requestedRoles);
   }
   const newAvatarUrl = avatarUrl !== undefined ? avatarUrl : user.avatar_url;
 

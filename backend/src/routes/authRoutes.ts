@@ -43,6 +43,8 @@ authRouter.get('/me', authMiddleware, asyncHandler(async (req: AuthenticatedRequ
   const db = getDb();
   const workspaces = getUserWorkspaces(req.user.id, db);
   const activeWorkspace = workspaces.find(w => w.id === req.user?.workspace_id) || workspaces[0] || null;
+  const workspaceId = req.user.workspace_id || 'ws_cindermarch';
+  const roles = Array.from(await getEffectiveRoles(req.user.id, workspaceId, db)).sort();
 
   res.json({
     user: {
@@ -50,7 +52,7 @@ authRouter.get('/me', authMiddleware, asyncHandler(async (req: AuthenticatedRequ
       username: req.user.username,
       displayName: req.user.display_name,
       email: req.user.email,
-      roles: JSON.parse(req.user.roles),
+      roles,
       avatarUrl: req.user.avatar_url || null,
       workspaceId: activeWorkspace ? activeWorkspace.id : null
     },
@@ -91,6 +93,8 @@ authRouter.patch('/profile', authMiddleware, asyncHandler(async (req: Authentica
   const updatedUser = (db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id) as unknown) as User;
   const workspaces = getUserWorkspaces(req.user.id, db);
   const activeWorkspace = workspaces.find(w => w.id === updatedUser.workspace_id) || workspaces[0] || null;
+  const workspaceId = updatedUser.workspace_id || 'ws_cindermarch';
+  const roles = Array.from(await getEffectiveRoles(updatedUser.id, workspaceId, db)).sort();
 
   res.json({
     user: {
@@ -98,7 +102,7 @@ authRouter.patch('/profile', authMiddleware, asyncHandler(async (req: Authentica
       username: updatedUser.username,
       displayName: updatedUser.display_name,
       email: updatedUser.email,
-      roles: JSON.parse(updatedUser.roles),
+      roles,
       avatarUrl: updatedUser.avatar_url || null,
       workspaceId: activeWorkspace ? activeWorkspace.id : null
     },

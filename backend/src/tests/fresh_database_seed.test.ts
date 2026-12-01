@@ -171,7 +171,7 @@ describe('Fresh database bootstrap', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.user.email).toBe('owner@example.test');
-    expect(res.body.user.roles).toEqual(['owner']);
+    expect(res.body.user.roles).toEqual(['admin', 'owner', 'super_admin', 'team_manager']);
 
     db.close();
   });
