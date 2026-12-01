@@ -11,6 +11,7 @@ import {
   assertAuthEnvironment,
   setJwksForTesting
 } from '../auth/accessJwt.js';
+import { isDevAuthEnabled } from '../config/devAuth.js';
 
 describe('Cloudflare Access JWT Verification (accessJwt)', () => {
   const TEAM_DOMAIN = 'cindermarch-test.cloudflareaccess.com';
@@ -120,19 +121,54 @@ describe('Cloudflare Access JWT Verification (accessJwt)', () => {
     expect(() => assertAuthEnvironment()).toThrow(/AUTH_MODE=dev is only allowed/i);
   });
 
-  it('assertAuthEnvironment() throws when AUTH_MODE=dev and NODE_ENV=production', () => {
+  it('assertAuthEnvironment() throws when AUTH_MODE=dev and NODE_ENV=production even with ALLOW_DEV_AUTH=1', () => {
     process.env.AUTH_MODE = 'dev';
     process.env.NODE_ENV = 'production';
+    process.env.ALLOW_DEV_AUTH = '1';
     expect(() => assertAuthEnvironment()).toThrow(/AUTH_MODE=dev is only allowed/i);
   });
 
-  it('assertAuthEnvironment() allows AUTH_MODE=dev when NODE_ENV=development or test', () => {
+  it('assertAuthEnvironment() throws when AUTH_MODE=dev without ALLOW_DEV_AUTH=1', () => {
     process.env.AUTH_MODE = 'dev';
     process.env.NODE_ENV = 'development';
-    expect(() => assertAuthEnvironment()).not.toThrow();
+    delete process.env.ALLOW_DEV_AUTH;
+    expect(() => assertAuthEnvironment()).toThrow(/ALLOW_DEV_AUTH=1 is required/i);
+  });
 
+  it('assertAuthEnvironment() throws when AUTH_MODE=dev and NODE_ENV=test', () => {
+    process.env.AUTH_MODE = 'dev';
     process.env.NODE_ENV = 'test';
+    process.env.ALLOW_DEV_AUTH = '1';
+    expect(() => assertAuthEnvironment()).toThrow(/AUTH_MODE=dev is only allowed/i);
+  });
+
+  it('assertAuthEnvironment() allows AUTH_MODE=dev only when NODE_ENV=development and ALLOW_DEV_AUTH=1', () => {
+    process.env.AUTH_MODE = 'dev';
+    process.env.NODE_ENV = 'development';
+    process.env.ALLOW_DEV_AUTH = '1';
     expect(() => assertAuthEnvironment()).not.toThrow();
+  });
+
+  it('isDevAuthEnabled() returns true only when NODE_ENV=development, AUTH_MODE=dev, and ALLOW_DEV_AUTH=1', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.AUTH_MODE = 'dev';
+    process.env.ALLOW_DEV_AUTH = '1';
+    expect(isDevAuthEnabled()).toBe(true);
+
+    process.env.ALLOW_DEV_AUTH = '0';
+    expect(isDevAuthEnabled()).toBe(false);
+    delete process.env.ALLOW_DEV_AUTH;
+    expect(isDevAuthEnabled()).toBe(false);
+
+    process.env.ALLOW_DEV_AUTH = '1';
+    process.env.NODE_ENV = 'test';
+    expect(isDevAuthEnabled()).toBe(false);
+    process.env.NODE_ENV = 'production';
+    expect(isDevAuthEnabled()).toBe(false);
+
+    process.env.NODE_ENV = 'development';
+    process.env.AUTH_MODE = 'access';
+    expect(isDevAuthEnabled()).toBe(false);
   });
 
   it('assertAuthEnvironment() throws when NODE_ENV=production and CLIENT_ORIGIN is unset', () => {

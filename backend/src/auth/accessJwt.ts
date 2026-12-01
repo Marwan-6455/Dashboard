@@ -44,9 +44,15 @@ export function getAccessConfig(): AccessAuthConfig {
 
   if (mode === 'dev') {
     const nodeEnv = (process.env.NODE_ENV || '').trim();
-    if (nodeEnv !== 'development' && nodeEnv !== 'test') {
+    if (nodeEnv !== 'development') {
       throw new Error(
-        `AUTH_MODE=dev is only allowed when NODE_ENV is 'development' or 'test' (got '${nodeEnv || 'unset'}'). Use AUTH_MODE=access.`
+        `AUTH_MODE=dev is only allowed when NODE_ENV is 'development' (got '${nodeEnv || 'unset'}'). Use AUTH_MODE=access.`
+      );
+    }
+    const allowDevAuth = (process.env.ALLOW_DEV_AUTH || '').trim();
+    if (allowDevAuth !== '1') {
+      throw new Error(
+        'ALLOW_DEV_AUTH=1 is required when AUTH_MODE=dev. Set ALLOW_DEV_AUTH=1 for local development or use AUTH_MODE=access.'
       );
     }
     return { mode, teamDomain: '', audience: '', issuer: '', jwksUrl: '' };

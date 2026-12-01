@@ -1,5 +1,6 @@
 import { getDb } from './connection.js';
 import { runMigrations } from './migrations.js';
+import { isDevAuthEnabled } from '../config/devAuth.js';
 
 const PLAUSIBLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -11,8 +12,7 @@ const DEV_OWNER_WORKSPACE_ID = 'ws_cindermarch';
  * owner. Tests and production (or access mode) must never create it.
  */
 function devOwnerSeedEnabled(): boolean {
-  const authMode = (process.env.AUTH_MODE || 'access').trim().toLowerCase();
-  return process.env.NODE_ENV === 'development' && authMode === 'dev';
+  return isDevAuthEnabled();
 }
 
 function pickDevOwnerUsername(db: ReturnType<typeof getDb>): string {

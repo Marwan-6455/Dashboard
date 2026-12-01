@@ -9,7 +9,7 @@
   "type": "module",
   "main": "dist/server.js",
   "scripts": {
-    "dev": "NODE_ENV=development AUTH_MODE=dev tsx watch src/server.ts",
+    "dev": "NODE_ENV=development AUTH_MODE=dev ALLOW_DEV_AUTH=1 tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "seed": "tsx src/db/seed.ts",

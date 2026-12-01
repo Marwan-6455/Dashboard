@@ -1,5 +1,7 @@
 export function enableDevAuth(clientOrigin = 'http://localhost:5173'): void {
+  process.env.NODE_ENV = 'development';
   process.env.AUTH_MODE = 'dev';
+  process.env.ALLOW_DEV_AUTH = '1';
   process.env.CLIENT_ORIGIN = clientOrigin;
 }
 

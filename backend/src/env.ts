@@ -20,3 +20,5 @@ if (fs.existsSync(envPath)) {
 } else {
   console.log('[Env] no .env file found');
 }
+
+export { isDevAuthEnabled } from './config/devAuth.js';

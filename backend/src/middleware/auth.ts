@@ -6,6 +6,7 @@ import {
   getDevUserEmail,
   verifyAccessJwt
 } from '../auth/accessJwt.js';
+import { isDevAuthEnabled } from '../config/devAuth.js';
 import { provisionInvitedUserByEmail } from '../services/invitationService.js';
 import { getEffectiveRoles } from '../services/effectiveRoles.js';
 
@@ -72,10 +73,10 @@ export async function authMiddleware(
   next: NextFunction
 ): Promise<void> {
   try {
-    const mode = getAuthMode();
+    getAuthMode();
     let email: string;
 
-    if (mode === 'dev') {
+    if (isDevAuthEnabled()) {
       email = getDevUserEmail(req.headers['x-dev-user-email']);
       if (!email) {
         res.status(401).json({

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { getDevUserEmailOverride, setDevUserEmailOverride } from '../api/devUser.js';
+import { useAuth } from '../context/AuthContext.js';
 
 const DEV_USER_OPTIONS = [
   'owner@example.test',
@@ -15,13 +16,12 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * App, so production builds never include it.
  */
 export const DevUserSwitcher: React.FC = () => {
-  const [storedEmail, setStoredEmail] = useState<string>(() => getDevUserEmailOverride());
+  const { user } = useAuth();
+  const [storedEmail] = useState<string>(() => getDevUserEmailOverride());
+  const currentEmail = (storedEmail || user?.email || '').trim().toLowerCase();
 
-  const value = storedEmail
-    ? DEV_USER_OPTIONS.includes(storedEmail)
-      ? storedEmail
-      : OTHER_OPTION
-    : DEV_USER_OPTIONS[0];
+  const value = currentEmail || DEV_USER_OPTIONS[0];
+  const hasCustomEmail = Boolean(currentEmail && !DEV_USER_OPTIONS.includes(currentEmail));
 
   const handleChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const next = event.target.value;
@@ -29,7 +29,7 @@ export const DevUserSwitcher: React.FC = () => {
     if (next === OTHER_OPTION) {
       const entered = window.prompt(
         'Dev user email',
-        storedEmail || DEV_USER_OPTIONS[0]
+        currentEmail || DEV_USER_OPTIONS[0]
       );
       if (entered === null) {
         return;
@@ -88,6 +88,9 @@ export const DevUserSwitcher: React.FC = () => {
             {email}
           </option>
         ))}
+        {hasCustomEmail && (
+          <option value={currentEmail}>{currentEmail}</option>
+        )}
         <option value={OTHER_OPTION}>Other…</option>
       </select>
     </div>

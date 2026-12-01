@@ -48,6 +48,7 @@ describe('ensureDevOwner (local development)', () => {
 
     process.env.NODE_ENV = 'development';
     process.env.AUTH_MODE = 'dev';
+    process.env.ALLOW_DEV_AUTH = '1';
 
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -127,11 +128,12 @@ describe('ensureDevOwner (local development)', () => {
     expect(membership.is_suspended).toBe(0);
   });
 
-  it('does nothing when NODE_ENV is test, NODE_ENV is production, or AUTH_MODE is access', () => {
+  it('does nothing when NODE_ENV is test, NODE_ENV is production, AUTH_MODE is access, or ALLOW_DEV_AUTH is not 1', () => {
     const cases = [
-      { nodeEnv: 'test', authMode: 'dev' },
-      { nodeEnv: 'production', authMode: 'dev' },
-      { nodeEnv: 'development', authMode: 'access' }
+      { nodeEnv: 'test', authMode: 'dev', allowDevAuth: '1' },
+      { nodeEnv: 'production', authMode: 'dev', allowDevAuth: '1' },
+      { nodeEnv: 'development', authMode: 'access', allowDevAuth: '1' },
+      { nodeEnv: 'development', authMode: 'dev', allowDevAuth: undefined }
     ];
 
     addUser('usr_lead', 'lead@example.test', ['developer']);
@@ -141,6 +143,11 @@ describe('ensureDevOwner (local development)', () => {
     for (const c of cases) {
       process.env.NODE_ENV = c.nodeEnv;
       process.env.AUTH_MODE = c.authMode;
+      if (c.allowDevAuth === undefined) {
+        delete process.env.ALLOW_DEV_AUTH;
+      } else {
+        process.env.ALLOW_DEV_AUTH = c.allowDevAuth;
+      }
 
       ensureDevOwner(db);
 

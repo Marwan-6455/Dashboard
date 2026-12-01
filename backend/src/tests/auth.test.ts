@@ -56,6 +56,16 @@ describe('Authentication & Protected Endpoints', () => {
     expect(res.body.user.username).toBe('lead');
   });
 
+  it('ignores x-dev-user-email and returns 401 when ALLOW_DEV_AUTH is not enabled', async () => {
+    delete process.env.ALLOW_DEV_AUTH;
+
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set(devAuthHeaders('lead@cindermarch.internal'));
+
+    expect(res.status).toBe(401);
+  });
+
   describe('Origin and custom header enforcement for mutations', () => {
     const taskBody = {
       title: 'CSRF protection test task',
