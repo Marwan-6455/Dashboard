@@ -714,5 +714,62 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
         'WORKSPACE SUSPENDED — Access Terminated'
       ]);
     });
+
+    it('reversing an already-reversed strike throws, writes no second activity row, and leaves reversed_by/reversed_at unchanged', async () => {
+      const task = await createTask(
+        { title: 'Double Reverse Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      insertStrike('str_rev_twice', 'usr_yehia', task.id, 'active');
+
+      const first = await reverseStrike('str_rev_twice', 'usr_lead', 'First reversal', testDb);
+      const actCount1 = (testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action = 'strike_reversed'").get() as any).c;
+      expect(actCount1).toBe(1);
+
+      await expect(reverseStrike('str_rev_twice', 'usr_owner', 'Second reversal', testDb)).rejects.toThrow(
+        "Cannot reverse strike with status 'reversed'."
+      );
+
+      const actCount2 = (testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action = 'strike_reversed'").get() as any).c;
+      expect(actCount2).toBe(1);
+
+      const stored = testDb.prepare("SELECT reversed_by, reversed_at FROM strikes WHERE id = 'str_rev_twice'").get() as any;
+      expect(stored.reversed_by).toBe(first.strike.reversed_by);
+      expect(stored.reversed_at).toBe(first.strike.reversed_at);
+    });
+
+    it('excusing a reversed strike throws and reversing an excused strike throws', async () => {
+      const task = await createTask(
+        { title: 'Final Status Cross Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      insertStrike('str_cross_rev', 'usr_yehia', task.id, 'reversed');
+      insertStrike('str_cross_exc', 'usr_yehia', task.id, 'excused');
+
+      await expect(excuseStrike('str_cross_rev', 'usr_lead', 'Cannot excuse', testDb)).rejects.toThrow(
+        "Cannot excuse strike with status 'reversed'."
+      );
+      await expect(reverseStrike('str_cross_exc', 'usr_lead', 'Cannot reverse', testDb)).rejects.toThrow(
+        "Cannot reverse strike with status 'excused'."
+      );
+    });
+
+    it('reversing and excusing disputed strikes still succeed', async () => {
+      const task = await createTask(
+        { title: 'Disputed Admin Action Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      insertStrike('str_disp_rev', 'usr_yehia', task.id, 'disputed');
+      insertStrike('str_disp_exc', 'usr_yehia', task.id, 'disputed');
+
+      const rev = await reverseStrike('str_disp_rev', 'usr_lead', 'Reversed disputed', testDb);
+      expect(rev.strike.status).toBe('reversed');
+
+      const exc = await excuseStrike('str_disp_exc', 'usr_lead', 'Excused disputed', testDb);
+      expect(exc.strike.status).toBe('excused');
+    });
   });
 });

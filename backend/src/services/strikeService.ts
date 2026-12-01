@@ -636,7 +636,7 @@ export async function reverseStrike(
   const expectedActiveCount = otherActiveRow ? Number(otherActiveRow.count) : 0;
 
   const now = new Date().toISOString();
-  await db.batch([
+  const results = await db.batch([
     {
       sql: `
         UPDATE strikes
@@ -645,25 +645,32 @@ export async function reverseStrike(
             reversed_at = ?,
             reversal_reason = ?,
             updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND status IN ('active', 'disputed')
       `,
       params: [adminId, now, reversalReason.trim(), now, strikeId]
     },
-    buildActivityStatement({
-      actorId: adminId,
-      action: 'strike_reversed',
-      relatedTaskId: strike.task_id,
-      previousValue: strike.status,
-      newValue: 'reversed',
-      source: 'application',
-      metadata: {
-        strikeId,
-        userId: strike.user_id,
-        reversalReason: reversalReason.trim(),
-        newActiveCount: expectedActiveCount
-      }
-    })
+    buildGuardedActivityStatement(
+      {
+        actorId: adminId,
+        action: 'strike_reversed',
+        relatedTaskId: strike.task_id,
+        previousValue: strike.status,
+        newValue: 'reversed',
+        source: 'application',
+        metadata: {
+          strikeId,
+          userId: strike.user_id,
+          reversalReason: reversalReason.trim(),
+          newActiveCount: expectedActiveCount
+        }
+      },
+      'changes() = 1'
+    )
   ]);
+
+  if (results[0]?.changes === 0) {
+    throw new Error(`Cannot reverse strike with status '${strike.status}'.`);
+  }
 
   const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
   const updatedStrike = (await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]))!;
@@ -696,7 +703,7 @@ export async function excuseStrike(
   const expectedActiveCount = otherActiveRow ? Number(otherActiveRow.count) : 0;
 
   const now = new Date().toISOString();
-  await db.batch([
+  const results = await db.batch([
     {
       sql: `
         UPDATE strikes
@@ -705,20 +712,27 @@ export async function excuseStrike(
             reviewed_at = ?,
             appeal_outcome = ?,
             updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND status IN ('active', 'disputed')
       `,
       params: [adminId, now, reason.trim(), now, strikeId]
     },
-    buildActivityStatement({
-      actorId: adminId,
-      action: 'strike_excused',
-      relatedTaskId: strike.task_id,
-      previousValue: strike.status,
-      newValue: 'excused',
-      source: 'application',
-      metadata: { strikeId, reason: reason.trim(), newActiveCount: expectedActiveCount }
-    })
+    buildGuardedActivityStatement(
+      {
+        actorId: adminId,
+        action: 'strike_excused',
+        relatedTaskId: strike.task_id,
+        previousValue: strike.status,
+        newValue: 'excused',
+        source: 'application',
+        metadata: { strikeId, reason: reason.trim(), newActiveCount: expectedActiveCount }
+      },
+      'changes() = 1'
+    )
   ]);
+
+  if (results[0]?.changes === 0) {
+    throw new Error(`Cannot excuse strike with status '${strike.status}'.`);
+  }
 
   const activeStrikes = await calculateActiveStrikes(strike.workspace_id, strike.user_id, db);
   const updatedStrike = (await db.get<Strike>('SELECT * FROM strikes WHERE id = ?', [strikeId]))!;
