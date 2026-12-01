@@ -634,10 +634,22 @@ export async function updateTaskStatus(
   // Developer assignment verification: developers can only change status of tasks assigned to them (or tasks they review)
   const perms = await TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
   assertActiveMember(perms);
-  if (perms.isDeveloper && existing.owner_id !== actorId && existing.reviewer_id !== actorId) {
-    const err: any = new Error('Access denied: You are only permitted to update the status of tasks assigned to you.');
-    err.statusCode = 403;
-    throw err;
+  if (perms.isDeveloper) {
+    if (existing.owner_id !== actorId && existing.reviewer_id !== actorId) {
+      const err: any = new Error('Access denied: You are only permitted to update the status of tasks assigned to you.');
+      err.statusCode = 403;
+      throw err;
+    }
+    if (existing.status === 'Verified Complete') {
+      const err: any = new Error('Access denied: Developers cannot reopen a Verified Complete task.');
+      err.statusCode = 403;
+      throw err;
+    }
+    if (!['Backlog', 'In Progress', 'Ready for Review', 'Blocked'].includes(newStatus)) {
+      const err: any = new Error('Access denied: Developers can only set status to Backlog, In Progress, Ready for Review, or Blocked.');
+      err.statusCode = 403;
+      throw err;
+    }
   }
 
   const now = new Date().toISOString();
@@ -720,8 +732,20 @@ export async function toggleAcceptanceCriterion(
   criterionId: string,
   isSatisfied: boolean,
   actorId: string,
-  db = getDb()
+  db = getDb(),
+  expectedTaskId?: string
 ): Promise<any> {
+  const existingCrit = db.prepare('SELECT * FROM task_acceptance_criteria WHERE id = ?').get(criterionId) as any;
+  if (!existingCrit || (expectedTaskId !== undefined && existingCrit.task_id !== expectedTaskId)) {
+    const err: any = new Error('Acceptance criterion not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const task = await getTaskById(existingCrit.task_id, db);
+  const perms = await TaskAuthService.getPermissions(actorId, task?.workspace_id || 'ws_cindermarch', db);
+  assertActiveMember(perms);
+
   const now = new Date().toISOString();
   const stmt = db.prepare(`
     UPDATE task_acceptance_criteria

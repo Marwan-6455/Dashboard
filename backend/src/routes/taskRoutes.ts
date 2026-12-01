@@ -18,6 +18,7 @@ import { linkChangesetToTask, recordChangeset, unlinkChangesetFromTask } from '.
 import { evaluateCompletionGates } from '../services/gateService.js';
 import { extendTaskDeadline, exemptTaskDeadline } from '../services/strikeService.js';
 import { TaskAuthService } from '../services/taskAuthService.js';
+import { getDb } from '../db/connection.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { normalizeDeadlineInput } from '../utils/deadlineInput.js';
 
@@ -43,8 +44,8 @@ taskRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response
     sortOrder
   } = req.query;
 
-  // By default scope to user's active workspace, or allow explicit override if authorized
-  const effectiveWorkspaceId = (workspaceId as string) || req.user?.workspace_id || 'ws_cindermarch';
+  // Always scope to user's active workspace; ignore ?workspaceId= query overrides
+  const effectiveWorkspaceId = req.user?.workspace_id || 'ws_cindermarch';
 
   const tasks = await getTasks({
     status: status as string,
@@ -66,8 +67,9 @@ taskRouter.get('/', asyncHandler(async (req: AuthenticatedRequest, res: Response
 }));
 
 taskRouter.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const effectiveWorkspaceId = req.user?.workspace_id || 'ws_cindermarch';
   const task = await getTaskById(req.params.id);
-  if (!task) {
+  if (!task || (task.workspace_id || 'ws_cindermarch') !== effectiveWorkspaceId) {
     res.status(404).json({ error: `Task ${req.params.id} not found.` });
     return;
   }
@@ -75,6 +77,13 @@ taskRouter.get('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Respo
 }));
 
 taskRouter.get('/:id/gates', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const effectiveWorkspaceId = req.user?.workspace_id || 'ws_cindermarch';
+  const task = await getTaskById(req.params.id);
+  if (!task || (task.workspace_id || 'ws_cindermarch') !== effectiveWorkspaceId) {
+    res.status(404).json({ error: `Task ${req.params.id} not found.` });
+    return;
+  }
+
   try {
     const gateStatus = await evaluateCompletionGates(req.params.id);
     res.json({ gateStatus });
@@ -205,15 +214,27 @@ taskRouter.post('/request', asyncHandler(async (req: AuthenticatedRequest, res: 
   }
 }));
 
+const updateTaskStatusSchema = z.object({
+  status: z.enum([
+    'Backlog',
+    'In Progress',
+    'Ready for Review',
+    'Changes Requested',
+    'Ready to Integrate',
+    'Verified Complete',
+    'Blocked'
+  ])
+});
+
 taskRouter.patch('/:id/status', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  const { status } = req.body;
-  if (!status) {
-    res.status(400).json({ error: 'Status is required.' });
+  const parseResult = updateTaskStatusSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    res.status(400).json({ error: parseResult.error.errors[0].message });
     return;
   }
 
   try {
-    const updated = await updateTaskStatus(req.params.id, status, req.user!.id);
+    const updated = await updateTaskStatus(req.params.id, parseResult.data.status, req.user!.id);
     res.json({ task: updated });
   } catch (err: any) {
     if (err.statusCode === 422) {
@@ -249,14 +270,24 @@ taskRouter.patch('/:id/criteria/:critId', asyncHandler(async (req: Authenticated
     return;
   }
 
-  const updated = await toggleAcceptanceCriterion(req.params.critId, !!isSatisfied, req.user!.id);
-  res.json({ criterion: updated });
+  try {
+    const updated = await toggleAcceptanceCriterion(req.params.critId, !!isSatisfied, req.user!.id, getDb(), req.params.id);
+    res.json({ criterion: updated });
+  } catch (err: any) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
 }));
 
 taskRouter.post('/:id/comments', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { content } = req.body;
   if (!content || !content.trim()) {
     res.status(400).json({ error: 'Comment content cannot be empty.' });
+    return;
+  }
+
+  const existing = await getTaskById(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: `Task ${req.params.id} not found.` });
     return;
   }
 
@@ -309,13 +340,21 @@ taskRouter.delete('/:id/changesets/:changesetId', asyncHandler(async (req: Authe
 // POST /api/tasks/:id/request-extension (Permitted for assigned developers)
 taskRouter.post('/:id/request-extension', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   const { requestedDeadline, reason } = req.body;
-  if (!requestedDeadline || !reason || !reason.trim()) {
+  if (!requestedDeadline || typeof reason !== 'string' || !reason.trim()) {
     res.status(400).json({ error: 'Both requestedDeadline and a documented reason are required.' });
     return;
   }
 
+  let normalizedRequestedDeadline: string;
   try {
-    const result = await requestDeadlineExtension(req.params.id, req.user!.id, requestedDeadline, reason);
+    normalizedRequestedDeadline = normalizeDeadlineInput(requestedDeadline);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Invalid deadline' });
+    return;
+  }
+
+  try {
+    const result = await requestDeadlineExtension(req.params.id, req.user!.id, normalizedRequestedDeadline, reason.trim());
     res.json(result);
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
@@ -324,10 +363,18 @@ taskRouter.post('/:id/request-extension', asyncHandler(async (req: Authenticated
 
 // POST /api/tasks/:id/extend-deadline (Managers and Admins only)
 taskRouter.post('/:id/extend-deadline', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
-  const newDeadline = req.body.newDeadline || req.body.extendedDeadline;
-  const { reason } = req.body;
-  if (!newDeadline || !reason) {
+  const rawDeadline = req.body.newDeadline || req.body.extendedDeadline;
+  const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+  if (!rawDeadline || !reason) {
     res.status(400).json({ error: 'Both newDeadline and a documented reason are required.' });
+    return;
+  }
+
+  let normalizedDeadline: string;
+  try {
+    normalizedDeadline = normalizeDeadlineInput(rawDeadline);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Invalid deadline' });
     return;
   }
 
@@ -353,8 +400,13 @@ taskRouter.post('/:id/extend-deadline', asyncHandler(async (req: AuthenticatedRe
     return;
   }
 
+  if (perms.isTeamManager && existing.project_id && !perms.managedProjectIds.includes(existing.project_id)) {
+    res.status(403).json({ error: 'Access denied: You are not authorized to manage tasks for this project.' });
+    return;
+  }
+
   try {
-    const updated = await extendTaskDeadline(req.params.id, req.user!.id, newDeadline, reason);
+    const updated = await extendTaskDeadline(req.params.id, req.user!.id, normalizedDeadline, reason);
     res.json({ success: true, task: updated });
   } catch (err: any) {
     res.status(400).json({ error: err.message });

@@ -213,4 +213,167 @@ describe('Task create/update validation and gate bypass prevention', () => {
     expect(goodPatch.status).toBe(200);
     expect(goodPatch.body.task.deadline).toBe('2026-07-15T15:00:00.000Z');
   });
+
+  it('rejects invalid status with 400 and blocks developer from setting Changes Requested or reopening Verified Complete', async () => {
+    const created = await request(app)
+      .post('/api/tasks')
+      .set(devAuthHeaders('mgr@test.local'))
+      .send({
+        title: 'Status Guard Task',
+        description: 'Testing status validation and developer transition guards.',
+        projectId: 'terminal-6',
+        teamId: 'team_engine',
+        ownerId: 'usr_dev'
+      });
+    const taskId = created.body.task.id as string;
+
+    const badStatus = await request(app)
+      .patch(`/api/tasks/${taskId}/status`)
+      .set(devAuthHeaders('dev@test.local'))
+      .send({ status: 'NotAStatus' });
+    expect(badStatus.status).toBe(400);
+
+    const devDisallowed = await request(app)
+      .patch(`/api/tasks/${taskId}/status`)
+      .set(devAuthHeaders('dev@test.local'))
+      .send({ status: 'Changes Requested' });
+    expect(devDisallowed.status).toBe(403);
+
+    db.prepare("UPDATE tasks SET status = 'Verified Complete' WHERE id = ?").run(taskId);
+    const devReopen = await request(app)
+      .patch(`/api/tasks/${taskId}/status`)
+      .set(devAuthHeaders('dev@test.local'))
+      .send({ status: 'In Progress' });
+    expect(devReopen.status).toBe(403);
+  });
+
+  it('denies manager outside project on extend-deadline and rejects garbage deadline on extend/request-extension', async () => {
+    db.prepare(`
+      INSERT INTO projects (id, workspace_id, name, description, repository_id, created_at)
+      VALUES ('proj_other', ?, 'Other Project', 'Other', 'repo-other', ?)
+    `).run(WS, NOW);
+
+    const created = await request(app)
+      .post('/api/tasks')
+      .set(devAuthHeaders('owner@test.local'))
+      .send({
+        title: 'Other Project Task',
+        description: 'Task in project not managed by usr_mgr.',
+        projectId: 'proj_other',
+        ownerId: 'usr_dev'
+      });
+    const taskId = created.body.task.id as string;
+
+    const outsideMgr = await request(app)
+      .post(`/api/tasks/${taskId}/extend-deadline`)
+      .set(devAuthHeaders('mgr@test.local'))
+      .send({ newDeadline: '2026-12-20', reason: 'Need more time' });
+    expect(outsideMgr.status).toBe(403);
+
+    const badExtend = await request(app)
+      .post(`/api/tasks/${taskId}/extend-deadline`)
+      .set(devAuthHeaders('owner@test.local'))
+      .send({ newDeadline: 'garbage', reason: 'Bad date' });
+    expect(badExtend.status).toBe(400);
+
+    const badRequestExt = await request(app)
+      .post(`/api/tasks/${taskId}/request-extension`)
+      .set(devAuthHeaders('dev@test.local'))
+      .send({ requestedDeadline: 'garbage', reason: 'Bad date' });
+    expect(badRequestExt.status).toBe(400);
+  });
+
+  it('returns 404 when toggling criterion of another task and when commenting on a missing task', async () => {
+    const t1 = await request(app)
+      .post('/api/tasks')
+      .set(devAuthHeaders('mgr@test.local'))
+      .send({
+        title: 'Task One',
+        description: 'First task with acceptance criterion.',
+        projectId: 'terminal-6',
+        teamId: 'team_engine',
+        acceptanceCriteria: ['First criterion']
+      });
+    const t2 = await request(app)
+      .post('/api/tasks')
+      .set(devAuthHeaders('mgr@test.local'))
+      .send({
+        title: 'Task Two',
+        description: 'Second task without that criterion.',
+        projectId: 'terminal-6',
+        teamId: 'team_engine'
+      });
+
+    const critId = t1.body.task.acceptance_criteria[0].id as string;
+
+    const wrongTaskCrit = await request(app)
+      .patch(`/api/tasks/${t2.body.task.id}/criteria/${critId}`)
+      .set(devAuthHeaders('dev@test.local'))
+      .send({ isSatisfied: true });
+    expect(wrongTaskCrit.status).toBe(404);
+
+    const missingTaskComment = await request(app)
+      .post('/api/tasks/TASK-DOES-NOT-EXIST/comments')
+      .set(devAuthHeaders('dev@test.local'))
+      .send({ content: 'Hello' });
+    expect(missingTaskComment.status).toBe(404);
+  });
+
+  it('scopes GET /api/tasks/:id to caller workspace (404 cross-workspace) and ignores ?workspaceId=', async () => {
+    db.prepare(`
+      INSERT INTO workspaces (id, name, slug, owner_id, primary_owner_id, created_at, updated_at)
+      VALUES ('ws_other', 'Other WS', 'other-ws', 'usr_owner', 'usr_owner', ?, ?)
+    `).run(NOW, NOW);
+    db.prepare(`
+      INSERT INTO projects (id, workspace_id, name, description, repository_id, created_at)
+      VALUES ('proj_ws_other', 'ws_other', 'Other WS Proj', 'Desc', 'repo-ws-other', ?)
+    `).run(NOW);
+    db.prepare(`
+      INSERT INTO tasks (id, title, description, project_id, workspace_id, priority, status, creator_id, created_at, updated_at)
+      VALUES ('T-OTHER-WS', 'Secret Other WS Task', 'Desc', 'proj_ws_other', 'ws_other', 'P1', 'Backlog', 'usr_owner', ?, ?)
+    `).run(NOW, NOW);
+
+    const listRes = await request(app)
+      .get('/api/tasks?workspaceId=ws_other')
+      .set(devAuthHeaders('dev@test.local'));
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.tasks.some((t: any) => t.id === 'T-OTHER-WS')).toBe(false);
+
+    const detailRes = await request(app)
+      .get('/api/tasks/T-OTHER-WS')
+      .set(devAuthHeaders('dev@test.local'));
+    expect(detailRes.status).toBe(404);
+
+    const gatesRes = await request(app)
+      .get('/api/tasks/T-OTHER-WS/gates')
+      .set(devAuthHeaders('dev@test.local'));
+    expect(gatesRes.status).toBe(404);
+  });
+
+  it('denies exempt-deadline (403) when users.roles has admin but workspace_members.role is developer', async () => {
+    db.prepare(`
+      INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
+      VALUES ('usr_stale_admin', 'stale_admin', 'Stale Admin', 'stale.admin@test.local', '', '["admin","developer"]', ?, ?, ?)
+    `).run(WS, NOW, NOW);
+    db.prepare(`
+      INSERT INTO workspace_members (id, workspace_id, user_id, role, status, is_suspended, joined_at)
+      VALUES ('wm_stale_admin', ?, 'usr_stale_admin', 'developer', 'active', 0, ?)
+    `).run(WS, NOW);
+
+    const created = await request(app)
+      .post('/api/tasks')
+      .set(devAuthHeaders('mgr@test.local'))
+      .send({
+        title: 'Exempt Deadline Target',
+        description: 'Task for testing exempt-deadline effective role check.',
+        projectId: 'terminal-6',
+        teamId: 'team_engine'
+      });
+
+    const res = await request(app)
+      .post(`/api/tasks/${created.body.task.id}/exempt-deadline`)
+      .set(devAuthHeaders('stale.admin@test.local'))
+      .send({ reason: 'Should be forbidden' });
+    expect(res.status).toBe(403);
+  });
 });
