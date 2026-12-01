@@ -3,6 +3,7 @@ import { X, Plus, Trash2, Sliders, ChevronDown, ChevronRight, CheckSquare, Shiel
 import { Task, Priority, TaskStatus } from '../types/index.js';
 import { apiRequest } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.js';
+import { utcIsoToStudioDatetimeLocal } from '../utils/studioDateTime.js';
 
 interface TaskModalProps {
   isOpen: boolean;
@@ -48,6 +49,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [ownerId, setOwnerId] = useState('');
   const [priority, setPriority] = useState<Priority>('P1');
   const [deadline, setDeadline] = useState('');
+  const [initialDeadline, setInitialDeadline] = useState('');
 
   // Advanced / Secondary fields
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -77,7 +79,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setTeamId((taskToEdit as any).team_id || '');
       setOwnerId(taskToEdit.owner_id || '');
       setPriority(taskToEdit.priority || 'P1');
-      setDeadline(taskToEdit.deadline ? taskToEdit.deadline.slice(0, 10) : '');
+      const loadedDeadline = utcIsoToStudioDatetimeLocal(taskToEdit.deadline);
+      setDeadline(loadedDeadline);
+      setInitialDeadline(loadedDeadline);
 
       setCategory(taskToEdit.category || 'Gameplay');
       setStatus(taskToEdit.status || 'Backlog');
@@ -109,6 +113,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setOwnerId('');
       setPriority('P1');
       setDeadline('');
+      setInitialDeadline('');
 
       setCategory('Gameplay');
       setStatus('Backlog');
@@ -194,13 +199,12 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           body: JSON.stringify({
             title,
             description,
-            projectId: selectedProjectId,
+            ...(deadline !== initialDeadline ? { deadline: deadline || null } : {}),
             category,
             priority,
             teamId: teamId || null,
             ownerId: ownerId || null,
             reviewerId: reviewerId || null,
-            deadline: deadline ? `${deadline}T18:00:00Z` : null,
             estimatedEffort: estimatedEffort.trim() || null,
             actualEffort: actualEffort.trim() || null,
             tags,
@@ -227,7 +231,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
             teamId: teamId || null,
             ownerId: ownerId || null,
             reviewerId: reviewerId || null,
-            deadline: deadline ? `${deadline}T18:00:00Z` : null,
+            deadline: deadline || null,
             estimatedEffort: estimatedEffort.trim() || null,
             actualEffort: actualEffort.trim() || null,
             tags,
@@ -344,7 +348,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Milestone Deadline</label>
                 <input
-                  type="date"
+                  type="datetime-local"
                   className="form-control"
                   value={deadline}
                   onChange={(e) => setDeadline(e.target.value)}

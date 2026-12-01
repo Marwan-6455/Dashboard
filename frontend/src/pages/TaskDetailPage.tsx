@@ -36,6 +36,11 @@ import { TestReportModal } from '../components/TestReportModal.js';
 import { useAuth } from '../context/AuthContext.js';
 import { apiRequest } from '../api/client.js';
 import { useToast } from '../context/ToastContext.js';
+import {
+  utcIsoToStudioDatetimeLocal,
+  formatStudioDateTime,
+  formatStudioDate
+} from '../utils/studioDateTime.js';
 
 interface TaskDetailPageProps {
   taskId: string;
@@ -578,7 +583,9 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => {
-                  setNewExtendedDeadline(task.extended_deadline || task.deadline || '');
+                  setNewExtendedDeadline(
+                    utcIsoToStudioDatetimeLocal(task.extended_deadline || task.deadline)
+                  );
                   setIsExtendModalOpen(true);
                 }}
               >
@@ -614,8 +621,9 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => {
-                    const currentDl = task.extended_deadline || task.deadline;
-                    setRequestedExtensionDeadline(currentDl ? currentDl.slice(0, 10) : '');
+                    setRequestedExtensionDeadline(
+                      utcIsoToStudioDatetimeLocal(task.extended_deadline || task.deadline)
+                    );
                     setIsRequestExtensionModalOpen(true);
                   }}
                   title="Request a deadline extension from Team Leadership"
@@ -700,12 +708,12 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
           )}
           {task.extended_deadline && (
             <span className="badge badge-changes-requested">
-              DEADLINE EXTENDED: {new Date(task.extended_deadline).toLocaleDateString()}
+              DEADLINE EXTENDED: {formatStudioDate(task.extended_deadline)}
             </span>
           )}
           {task.completed_at && (
             <span className="badge badge-verified-complete">
-              COMPLETED {new Date(task.completed_at).toLocaleDateString()}
+              COMPLETED {formatStudioDate(task.completed_at)}
             </span>
           )}
         </div>
@@ -860,13 +868,13 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-secondary)' }}>Target Milestone:</span>
                   <strong className="mono">
-                    {task.deadline ? new Date(task.deadline).toLocaleDateString() : 'None scheduled'}
+                    {task.deadline ? formatStudioDateTime(task.deadline) : 'None scheduled'}
                   </strong>
                 </div>
                 {task.extended_deadline && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--status-review)' }}>
                     <span>Approved Extension:</span>
-                    <strong className="mono">{new Date(task.extended_deadline).toLocaleDateString()}</strong>
+                    <strong className="mono">{formatStudioDateTime(task.extended_deadline)}</strong>
                   </div>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -1305,9 +1313,9 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                 <div className="form-group">
                   <label className="form-label">New Extended Deadline</label>
                   <input
-                    type="date"
+                    type="datetime-local"
                     className="form-control"
-                    value={newExtendedDeadline ? newExtendedDeadline.slice(0, 10) : ''}
+                    value={newExtendedDeadline}
                     onChange={(e) => setNewExtendedDeadline(e.target.value)}
                     required
                   />
@@ -1431,14 +1439,16 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                   <input
                     type="text"
                     className="form-control"
-                    value={task.extended_deadline || task.deadline || 'None'}
+                    value={
+                      formatStudioDateTime(task.extended_deadline || task.deadline) || 'None'
+                    }
                     disabled
                   />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Proposed New Deadline *</label>
                   <input
-                    type="date"
+                    type="datetime-local"
                     className="form-control"
                     value={requestedExtensionDeadline}
                     onChange={(e) => setRequestedExtensionDeadline(e.target.value)}

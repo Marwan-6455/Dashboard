@@ -3,6 +3,7 @@ import { X, Send, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { apiRequest } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from '../context/ToastContext.js';
+import type { Priority } from '../types/index.js';
 
 interface RequestTaskModalProps {
   isOpen: boolean;
@@ -22,7 +23,7 @@ export const RequestTaskModal: React.FC<RequestTaskModalProps> = ({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [reason, setReason] = useState('');
-  const [priority, setPriority] = useState<'P1' | 'P2' | 'P3'>('P2');
+  const [priority, setPriority] = useState<Priority>('P2');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -157,11 +158,11 @@ export const RequestTaskModal: React.FC<RequestTaskModalProps> = ({
               <select
                 className="form-control"
                 value={priority}
-                onChange={(e) => setPriority(e.target.value as any)}
+                onChange={(e) => setPriority(e.target.value as Priority)}
               >
-                <option value="P1">P1 - Urgent / Milestone Blocker</option>
-                <option value="P2">P2 - Standard Sprint Milestone</option>
-                <option value="P3">P3 - Low Priority / Enhancement</option>
+                <option value="P0">P0 - Blocker / Engine Critical</option>
+                <option value="P1">P1 - High Priority Feature</option>
+                <option value="P2">P2 - Normal Scope / Polish</option>
               </select>
             </div>
           </div>
