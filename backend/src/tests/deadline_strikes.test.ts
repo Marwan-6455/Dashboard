@@ -21,7 +21,10 @@ import {
   exemptTaskDeadline,
   getStrikePolicy,
   updateStrikePolicy,
-  DEFAULT_STRIKE_POLICY
+  DEFAULT_STRIKE_POLICY,
+  buildThresholdNotificationStatements,
+  buildSuspendStatements,
+  sendThresholdNotification
 } from '../services/strikeService.js';
 import { createTask } from '../services/taskService.js';
 
@@ -631,6 +634,85 @@ describe('Deadline Strikes, Workspace-Entry Warnings & Automatic Suspension', ()
       );
       const countAfterSecond = (testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action LIKE 'strike_dispute_%'").get() as any).c;
       expect(countAfterSecond).toBe(1);
+    });
+
+    it('buildThresholdNotificationStatements and buildSuspendStatements return expected statements in order', () => {
+      const now = '2026-12-01T12:00:00.000Z';
+      const threshStmts = buildThresholdNotificationStatements('ws_cindermarch', 'usr_yehia', 3, 'str_1', DEFAULT_STRIKE_POLICY, now);
+      expect(threshStmts).toHaveLength(2);
+      expect(threshStmts[0].sql).toContain('INSERT INTO notifications');
+      expect(threshStmts[1].sql).toContain('INSERT INTO strike_threshold_notifications');
+
+      const { statements: suspStmts, suspensionId } = buildSuspendStatements('ws_cindermarch', 'usr_yehia', 'Policy breach', 5, now);
+      expect(suspensionId).toMatch(/^ws_susp_/);
+      expect(suspStmts).toHaveLength(5);
+      expect(suspStmts[0].sql).toContain('UPDATE workspace_members');
+      expect(suspStmts[1].sql).toContain('UPDATE tasks');
+      expect(suspStmts[2].sql).toContain('INSERT INTO workspace_suspensions');
+      expect(suspStmts[3].sql).toContain('INSERT INTO activity_events');
+      expect(suspStmts[4].sql).toContain('INSERT INTO notifications');
+    });
+
+    it('suspendMember suspends member, flags only incomplete tasks, writes audit + notification, and rolls back on last-statement failure', async () => {
+      const openTask = await createTask(
+        { title: 'Open Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      const doneTask = await createTask(
+        { title: 'Done Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      testDb.prepare("UPDATE tasks SET status = 'Verified Complete' WHERE id = ?").run(doneTask.id);
+
+      const realDb = asDb(testDb);
+      const failLastDb: Db = {
+        get: (sql, params) => realDb.get(sql, params),
+        all: (sql, params) => realDb.all(sql, params),
+        run: (sql, params) => realDb.run(sql, params),
+        exec: (sql) => realDb.exec(sql),
+        batch: (statements) => {
+          const mutated = statements.map((stmt, idx) =>
+            idx === statements.length - 1
+              ? { sql: 'INSERT INTO notifications (nonexistent_col) VALUES (?)', params: ['boom'] }
+              : stmt
+          );
+          return realDb.batch(mutated);
+        }
+      };
+
+      await expect(suspendMember('ws_cindermarch', 'usr_yehia', 'Auto suspend', failLastDb)).rejects.toThrow();
+      expect((testDb.prepare("SELECT is_suspended FROM workspace_members WHERE user_id = 'usr_yehia'").get() as any).is_suspended).toBe(0);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM workspace_suspensions WHERE user_id = 'usr_yehia'").get() as any).c).toBe(0);
+
+      const susp = await suspendMember('ws_cindermarch', 'usr_yehia', 'Auto suspend', testDb);
+      expect(susp.status).toBe('active');
+      expect((testDb.prepare("SELECT is_suspended FROM workspace_members WHERE user_id = 'usr_yehia'").get() as any).is_suspended).toBe(1);
+      expect((testDb.prepare('SELECT reassignment_required FROM tasks WHERE id = ?').get(openTask.id) as any).reassignment_required).toBe(1);
+      expect((testDb.prepare('SELECT reassignment_required FROM tasks WHERE id = ?').get(doneTask.id) as any).reassignment_required).toBe(0);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM workspace_suspensions WHERE user_id = 'usr_yehia'").get() as any).c).toBe(1);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM activity_events WHERE action = 'member_suspended' AND actor_id = 'usr_yehia'").get() as any).c).toBe(1);
+      expect((testDb.prepare("SELECT COUNT(*) as c FROM notifications WHERE user_id = 'usr_yehia' AND type = 'overdue_warning'").get() as any).c).toBe(1);
+    });
+
+    it('pins that 5 strikes produces the existing two-notification behavior', async () => {
+      const task = await createTask(
+        { title: 'Five Strike Task', description: 'd', projectId: 'terminal-6', ownerId: 'usr_yehia', priority: 'P1', deadline: '2026-12-10T12:00:00Z' },
+        'usr_lead',
+        testDb
+      );
+      insertStrike('str_5_1', 'usr_yehia', task.id, 'active');
+
+      await sendThresholdNotification('ws_cindermarch', 'usr_yehia', 5, 'str_5_1', DEFAULT_STRIKE_POLICY, testDb);
+      await suspendMember('ws_cindermarch', 'usr_yehia', '5 strikes reached', testDb);
+
+      const notifs = testDb.prepare("SELECT title FROM notifications WHERE user_id = 'usr_yehia' AND type = 'overdue_warning' ORDER BY created_at ASC").all() as Array<{ title: string }>;
+      expect(notifs).toHaveLength(2);
+      expect(notifs.map((n) => n.title)).toEqual([
+        'WORKSPACE SUSPENDED (5 strikes reached)',
+        'WORKSPACE SUSPENDED — Access Terminated'
+      ]);
     });
   });
 });

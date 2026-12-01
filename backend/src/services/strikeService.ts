@@ -1,8 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
-import type { Db } from '../db/db.js';
-import { asDb, unwrapRaw } from '../db/sqliteDb.js';
+import type { Db, DbBatchStatement } from '../db/db.js';
+import { asDb } from '../db/sqliteDb.js';
 import { parseDeadline } from './reminderScheduler.js';
 import { createNotification, buildNotificationStatement } from './notificationService.js';
 import { recordActivity, buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
@@ -136,28 +136,17 @@ export function getWarningLevel(activeStrikes: number, threshold = 5): WarningLe
 }
 
 /**
- * Send threshold warning if not already sent for this strike level
+ * Build batch statements for threshold warning notification + deduplication row
  */
-export async function sendThresholdNotification(
+export function buildThresholdNotificationStatements(
   workspaceId: string,
   userId: string,
   thresholdLevel: number,
   strikeId: string,
   policy: StrikePolicy,
-  db = getDb()
-): Promise<void> {
-  // Deduplicate: check if notification was already sent for this threshold level & strike
-  const existing = db.prepare(`
-    SELECT id FROM strike_threshold_notifications
-    WHERE workspace_id = ? AND user_id = ? AND threshold_level = ? AND strike_id = ?
-  `).get(workspaceId, userId, thresholdLevel, strikeId);
-
-  if (existing) {
-    return;
-  }
-
+  now = new Date().toISOString()
+): DbBatchStatement[] {
   const notifId = `stn_${Date.now()}_${uuidv4().slice(0, 6)}`;
-  const now = new Date().toISOString();
 
   // Create in-app notification
   let title = `Deadline Alert: ${thresholdLevel} Active Strike(s)`;
@@ -179,19 +168,124 @@ export async function sendThresholdNotification(
     message = policy.warning_templates?.suspended || 'Your workspace access is suspended.';
   }
 
-  await createNotification({
-    userId,
-    type: 'overdue_warning',
-    title,
-    message,
-    relatedTaskId: null
-  }, db);
+  return [
+    buildNotificationStatement({
+      userId,
+      type: 'overdue_warning',
+      title,
+      message,
+      relatedTaskId: null
+    }),
+    {
+      sql: `
+        INSERT INTO strike_threshold_notifications (
+          id, workspace_id, user_id, threshold_level, strike_id, channel, status, error, notified_at
+        ) VALUES (?, ?, ?, ?, ?, 'in_app', 'delivered', null, ?)
+      `,
+      params: [notifId, workspaceId, userId, thresholdLevel, strikeId, now]
+    }
+  ];
+}
 
-  db.prepare(`
-    INSERT INTO strike_threshold_notifications (
-      id, workspace_id, user_id, threshold_level, strike_id, channel, status, error, notified_at
-    ) VALUES (?, ?, ?, ?, ?, 'in_app', 'delivered', null, ?)
-  `).run(notifId, workspaceId, userId, thresholdLevel, strikeId, now);
+/**
+ * Send threshold warning if not already sent for this strike level
+ */
+export async function sendThresholdNotification(
+  workspaceId: string,
+  userId: string,
+  thresholdLevel: number,
+  strikeId: string,
+  policy: StrikePolicy,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<void> {
+  const db = asDb(dbInput);
+  // Deduplicate: check if notification was already sent for this threshold level & strike
+  const existing = await db.get<{ id: string }>(
+    `
+      SELECT id FROM strike_threshold_notifications
+      WHERE workspace_id = ? AND user_id = ? AND threshold_level = ? AND strike_id = ?
+    `,
+    [workspaceId, userId, thresholdLevel, strikeId]
+  );
+
+  if (existing) {
+    return;
+  }
+
+  const now = new Date().toISOString();
+  await db.batch(
+    buildThresholdNotificationStatements(workspaceId, userId, thresholdLevel, strikeId, policy, now)
+  );
+}
+
+/**
+ * Build batch statements for automatic workspace suspension
+ */
+export function buildSuspendStatements(
+  workspaceId: string,
+  userId: string,
+  reason: string,
+  activeStrikes: number,
+  now = new Date().toISOString()
+): { statements: DbBatchStatement[]; suspensionId: string } {
+  const suspensionId = `ws_susp_${Date.now()}_${uuidv4().slice(0, 6)}`;
+
+  const statements: DbBatchStatement[] = [
+    // 1. Update workspace membership
+    {
+      sql: `
+        UPDATE workspace_members
+        SET is_suspended = 1,
+            suspended_at = ?,
+            suspension_reason = ?
+        WHERE workspace_id = ? AND user_id = ?
+      `,
+      params: [now, reason, workspaceId, userId]
+    },
+    // 2. Mark user's incomplete tasks for reassignment (do not delete them!)
+    {
+      sql: `
+        UPDATE tasks
+        SET reassignment_required = 1,
+            reassignment_reason = ?
+        WHERE workspace_id = ? AND owner_id = ? AND status != 'Verified Complete'
+      `,
+      params: [`Member suspended: ${reason}`, workspaceId, userId]
+    },
+    // 3. Create suspension audit record
+    {
+      sql: `
+        INSERT INTO workspace_suspensions (
+          id, workspace_id, user_id, strike_count_at_suspension, status, reason, suspended_at
+        ) VALUES (?, ?, ?, ?, 'active', ?, ?)
+      `,
+      params: [suspensionId, workspaceId, userId, activeStrikes, reason, now]
+    },
+    // 4. Activity log
+    buildActivityStatement({
+      actorId: userId,
+      action: 'member_suspended',
+      previousValue: 'active',
+      newValue: 'suspended',
+      source: 'application',
+      metadata: {
+        workspaceId,
+        reason,
+        activeStrikes,
+        suspensionId
+      }
+    }),
+    // 5. In-App notification
+    buildNotificationStatement({
+      userId,
+      type: 'overdue_warning',
+      title: 'WORKSPACE SUSPENDED — Access Terminated',
+      message: reason,
+      relatedTaskId: null
+    })
+  ];
+
+  return { statements, suspensionId };
 }
 
 /**
@@ -201,62 +295,16 @@ export async function suspendMember(
   workspaceId: string,
   userId: string,
   reason: string,
-  db = getDb()
+  dbInput: Db | DatabaseSync = getDb()
 ): Promise<WorkspaceSuspension> {
+  const db = asDb(dbInput);
   const now = new Date().toISOString();
   const activeStrikes = await calculateActiveStrikes(workspaceId, userId, db);
 
-  // 1. Update workspace membership
-  db.prepare(`
-    UPDATE workspace_members
-    SET is_suspended = 1,
-        suspended_at = ?,
-        suspension_reason = ?
-    WHERE workspace_id = ? AND user_id = ?
-  `).run(now, reason, workspaceId, userId);
-
-  // 2. Access is denied on every request by the workspace membership checks in
+  // Access is denied on every request by the workspace membership checks in
   // authMiddleware, so suspension takes effect immediately without sessions.
-
-  // 3. Mark user's incomplete tasks for reassignment (do not delete them!)
-  db.prepare(`
-    UPDATE tasks
-    SET reassignment_required = 1,
-        reassignment_reason = ?
-    WHERE workspace_id = ? AND owner_id = ? AND status != 'Verified Complete'
-  `).run(`Member suspended: ${reason}`, workspaceId, userId);
-
-  // 4. Create suspension audit record
-  const suspensionId = `ws_susp_${Date.now()}_${uuidv4().slice(0, 6)}`;
-  db.prepare(`
-    INSERT INTO workspace_suspensions (
-      id, workspace_id, user_id, strike_count_at_suspension, status, reason, suspended_at
-    ) VALUES (?, ?, ?, ?, 'active', ?, ?)
-  `).run(suspensionId, workspaceId, userId, activeStrikes, reason, now);
-
-  // 5. Activity log
-  await recordActivity({
-    actorId: userId,
-    action: 'member_suspended',
-    previousValue: 'active',
-    newValue: 'suspended',
-    source: 'application',
-    metadata: {
-      workspaceId,
-      reason,
-      activeStrikes,
-      suspensionId
-    }
-  }, db);
-
-  // 6. In-App notification
-  await createNotification({
-    userId,
-    type: 'overdue_warning',
-    title: 'WORKSPACE SUSPENDED — Access Terminated',
-    message: reason,
-    relatedTaskId: null
-  }, db);
+  const { statements, suspensionId } = buildSuspendStatements(workspaceId, userId, reason, activeStrikes, now);
+  await db.batch(statements);
 
   return {
     id: suspensionId,
@@ -446,7 +494,6 @@ export async function recordWorkspaceEntry(
   message: string;
 }> {
   const db = asDb(dbInput);
-  const rawDb = unwrapRaw(dbInput);
   const policy = await getStrikePolicy(workspaceId, db);
   const now = new Date().toISOString();
 
@@ -528,20 +575,23 @@ export async function recordWorkspaceEntry(
   // Record workspace entry event
   const eventId = `wee_${Date.now()}_${uuidv4().slice(0, 6)}`;
   try {
-    rawDb.prepare(`
-      INSERT INTO workspace_entry_events (
-        id, workspace_id, user_id, session_id, active_strike_count,
-        warning_level, notification_status, entered_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      eventId,
-      workspaceId,
-      userId,
-      sessionId,
-      activeStrikes,
-      warningLevel,
-      notificationStatus,
-      now
+    await db.run(
+      `
+        INSERT INTO workspace_entry_events (
+          id, workspace_id, user_id, session_id, active_strike_count,
+          warning_level, notification_status, entered_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      [
+        eventId,
+        workspaceId,
+        userId,
+        sessionId,
+        activeStrikes,
+        warningLevel,
+        notificationStatus,
+        now
+      ]
     );
   } catch (err: any) {
     console.warn(`[WorkspaceEntry] Could not record entry event: ${err.message}`);
