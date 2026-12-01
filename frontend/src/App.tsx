@@ -30,6 +30,7 @@ import { AdministrationPage } from './pages/AdministrationPage.js';
 import { WorkspaceEntryModal } from './components/WorkspaceEntryModal.js';
 import { WorkspaceSuspendedScreen } from './components/WorkspaceSuspendedScreen.js';
 import { GlobalSearchModal } from './components/GlobalSearchModal.js';
+import { DevUserSwitcher } from './components/DevUserSwitcher.js';
 import { useAuth } from './context/AuthContext.js';
 import { Task, WorkspaceEntryWarning } from './types/index.js';
 import { apiRequest } from './api/client.js';
@@ -430,6 +431,8 @@ export const App: React.FC = () => {
         onSelectTask={handleOpenTaskDetail}
         onNavigate={handleNavigate}
       />
+
+      {import.meta.env.DEV && <DevUserSwitcher />}
     </div>
   );
 };

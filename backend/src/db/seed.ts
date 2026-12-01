@@ -3,6 +3,130 @@ import { runMigrations } from './migrations.js';
 
 const PLAUSIBLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const DEV_OWNER_EMAIL = 'owner@example.test';
+const DEV_OWNER_WORKSPACE_ID = 'ws_cindermarch';
+
+/**
+ * Only a local development server running dev auth may auto-provision the dev
+ * owner. Tests and production (or access mode) must never create it.
+ */
+function devOwnerSeedEnabled(): boolean {
+  const authMode = (process.env.AUTH_MODE || 'access').trim().toLowerCase();
+  return process.env.NODE_ENV === 'development' && authMode === 'dev';
+}
+
+function pickDevOwnerUsername(db: ReturnType<typeof getDb>): string {
+  const taken = db.prepare('SELECT 1 FROM users WHERE username = ?');
+  const base = 'owner';
+  if (!taken.get(base)) return base;
+
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${base}_dev${i === 2 ? '' : `_${i}`}`;
+    if (!taken.get(candidate)) return candidate;
+  }
+
+  return `${base}_dev_${Date.now().toString(36)}`;
+}
+
+/**
+ * Guarantee a usable owner identity for the local dev login: one active,
+ * unsuspended `owner` workspace member for owner@example.test. Idempotent, and
+ * never throws so a failed seed cannot stop the dev server from booting.
+ */
+export function ensureDevOwner(db = getDb()): void {
+  if (!devOwnerSeedEnabled()) {
+    return;
+  }
+
+  const now = new Date().toISOString();
+
+  try {
+    db.exec('BEGIN IMMEDIATE;');
+
+    let owner = db
+      .prepare('SELECT * FROM users WHERE LOWER(email) = ?')
+      .get(DEV_OWNER_EMAIL) as any;
+
+    if (!owner) {
+      const idTaken = db.prepare('SELECT 1 FROM users WHERE id = ?').get('usr_owner');
+      const id = idTaken
+        ? `usr_owner_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+        : 'usr_owner';
+
+      db.prepare(`
+        INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
+        VALUES (?, ?, 'Studio Owner', ?, '', '["owner"]', ?, ?, ?)
+      `).run(id, pickDevOwnerUsername(db), DEV_OWNER_EMAIL, DEV_OWNER_WORKSPACE_ID, now, now);
+
+      owner = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as any;
+    }
+
+    const ownerId = owner.id;
+
+    if (owner.workspace_id !== DEV_OWNER_WORKSPACE_ID) {
+      db.prepare('UPDATE users SET workspace_id = ?, updated_at = ? WHERE id = ?').run(
+        DEV_OWNER_WORKSPACE_ID,
+        now,
+        ownerId
+      );
+    }
+
+    const member = db
+      .prepare('SELECT id FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
+      .get(DEV_OWNER_WORKSPACE_ID, ownerId) as any;
+
+    if (!member) {
+      db.prepare(`
+        INSERT INTO workspace_members (id, workspace_id, user_id, role, status, is_suspended, joined_at)
+        VALUES (?, ?, ?, 'owner', 'active', 0, ?)
+      `).run(`wm_dev_owner_${ownerId}`, DEV_OWNER_WORKSPACE_ID, ownerId, now);
+    } else {
+      db.prepare(`
+        UPDATE workspace_members
+        SET role = 'owner', status = 'active', is_suspended = 0
+        WHERE workspace_id = ? AND user_id = ?
+      `).run(DEV_OWNER_WORKSPACE_ID, ownerId);
+    }
+
+    // Never reassign an existing owner; only fill gaps so a fresh workspace has
+    // a primary owner.
+    const workspace = db
+      .prepare('SELECT owner_id, primary_owner_id FROM workspaces WHERE id = ?')
+      .get(DEV_OWNER_WORKSPACE_ID) as any;
+
+    if (workspace) {
+      const nextOwnerId = workspace.owner_id || ownerId;
+      const nextPrimaryOwnerId = workspace.primary_owner_id || ownerId;
+
+      if (nextOwnerId !== workspace.owner_id || nextPrimaryOwnerId !== workspace.primary_owner_id) {
+        db.prepare(`
+          UPDATE workspaces SET owner_id = ?, primary_owner_id = ?, updated_at = ? WHERE id = ?
+        `).run(nextOwnerId, nextPrimaryOwnerId, now, DEV_OWNER_WORKSPACE_ID);
+      }
+    }
+
+    db.exec('COMMIT;');
+    console.log(`[Seed] Dev owner ready: ${DEV_OWNER_EMAIL} (active owner of ${DEV_OWNER_WORKSPACE_ID}).`);
+  } catch (err: any) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback error
+    }
+
+    const message = err?.message || String(err);
+    const isSuperAdminCap = /access control limit/i.test(message);
+    console.warn(
+      `[Seed] Could not ensure the dev owner account ${DEV_OWNER_EMAIL}: ${message}. ` +
+        (isSuperAdminCap
+          ? 'Cindermarch Studio already has the maximum of three owner/super_admin accounts. '
+          : '') +
+        'A fresh local database fixes this: point DATABASE_PATH at a new file (for example ' +
+        'DATABASE_PATH=/tmp/dev-owner.db) and restart. The server will keep running without the dev owner.'
+    );
+  }
+}
+
 export function seedDatabase(db = getDb()): void {
   // 1. Always run all migrations first
   runMigrations(db);
@@ -80,6 +204,10 @@ export function seedDatabase(db = getDb()): void {
       throw err;
     }
   }
+
+  // Local dev login: make sure owner@example.test exists as an active owner.
+  // The function itself refuses to run outside NODE_ENV=development + AUTH_MODE=dev.
+  ensureDevOwner(db);
 
   // Production / access mode seeds ONLY the owner and workspace — no demo users,
   // service accounts, projects, teams, tasks, or standups.

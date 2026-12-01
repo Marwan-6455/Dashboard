@@ -44,6 +44,23 @@ The Hub uses **Cloudflare Access** (with One-time PIN) for authentication in pro
   - `CF_ACCESS_AUD` — Application Audience (AUD) tag from Cloudflare Access
   - `INITIAL_OWNER_EMAIL` — email used to seed the initial workspace owner on first boot
 
+### Local development login
+
+No sign-in step is needed locally:
+
+```bash
+nvm use 22
+npm run dev:backend
+# in a second terminal
+npm run dev:frontend
+```
+
+Open **`http://localhost:5173`** and you are signed in as the dev owner (`owner@example.test`, effective roles include `owner`). On boot in `NODE_ENV=development` with `AUTH_MODE=dev`, the backend ensures that account exists as an active, unsuspended `workspace_members` owner of `ws_cindermarch`. Existing workspace owners are never reassigned.
+
+A **Dev user** select sits in the bottom-left corner of the UI in dev builds. Pick `lead@example.test`, `yehia@example.test`, `joe@example.test` or **Other…** to enter any email, and the page reloads as that user. The choice is stored in `localStorage` and sent as `x-dev-user-email`; with no choice stored, the backend's `DEV_USER_EMAIL` applies. Production builds strip both the select and the header.
+
+If the backend warns that the super-admin cap was reached, the local database already has three owner/super_admin accounts. Delete `backend/data/cindermarch.db` (or point `DATABASE_PATH` at a new file) and restart for a fresh local database.
+
 ---
 
 ## 3. Core Architecture & Verification Workflows

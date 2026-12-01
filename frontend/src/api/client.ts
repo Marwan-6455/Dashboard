@@ -1,3 +1,5 @@
+import { getDevUserEmailOverride } from './devUser.js';
+
 export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
@@ -8,6 +10,15 @@ export async function apiRequest<T = any>(
   const method = (options.method || 'GET').toUpperCase();
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     headers.set('x-cindermarch-request', '1');
+  }
+
+  // Dev-only identity override; Vite strips this branch from production builds
+  // so the backend's DEV_USER_EMAIL default applies there.
+  if (import.meta.env.DEV) {
+    const devUserEmail = getDevUserEmailOverride();
+    if (devUserEmail) {
+      headers.set('x-dev-user-email', devUserEmail);
+    }
   }
 
   // Set json content type if body is object and not FormData
