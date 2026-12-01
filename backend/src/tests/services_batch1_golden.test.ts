@@ -784,7 +784,7 @@ describe('Batch 1 services golden characterization', () => {
             task_id: 'T6-PASS',
             reminder_type: 'overdue_daily',
             scheduled_for: '2026-12-02T12:00:00.000Z',
-            status: 'pending',
+            status: 'cancelled',
             attempts: 0,
             last_error: null,
             created_at: '2026-11-28T12:00:00.000Z',

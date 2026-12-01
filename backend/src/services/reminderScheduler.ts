@@ -10,6 +10,15 @@ import { ScheduledReminder, ScheduledReminderType } from '../types/index.js';
  */
 export const DEFAULT_STUDIO_TIMEZONE = 'Africa/Cairo';
 
+const DEADLINE_REMINDER_OFFSETS: ReadonlyArray<{ type: ScheduledReminderType; offsetMs: number }> = [
+  { type: 'deadline_24h', offsetMs: -24 * 60 * 60 * 1000 },
+  { type: 'deadline_2h', offsetMs: -2 * 60 * 60 * 1000 },
+  { type: 'deadline_due', offsetMs: 0 },
+  { type: 'overdue_daily', offsetMs: 24 * 60 * 60 * 1000 }
+];
+
+const DEADLINE_REMINDER_TYPES: ReadonlyArray<ScheduledReminderType> = DEADLINE_REMINDER_OFFSETS.map((entry) => entry.type);
+
 /**
  * Parse a deadline string (YYYY-MM-DD or ISO) into a Date object.
  * If date only, sets deadline to 18:00 (studio end of workday) in the configured timezone.
@@ -54,9 +63,9 @@ export async function scheduleTaskReminders(
     sql: `
       UPDATE scheduled_reminders
       SET status = 'cancelled'
-      WHERE task_id = ? AND status = 'pending' AND reminder_type LIKE 'deadline_%'
+      WHERE task_id = ? AND status = 'pending' AND reminder_type IN (?, ?, ?, ?)
     `,
-    params: [taskId]
+    params: [taskId, ...DEADLINE_REMINDER_TYPES]
   };
 
   if (!deadlineStr) {
@@ -82,12 +91,12 @@ export async function scheduleTaskReminders(
   // 2. 2h before deadline
   // 3. At deadline (due now)
   // 4. Overdue daily (24h after deadline)
-  const reminderConfigs: Array<{ type: ScheduledReminderType; timeMs: number }> = [
-    { type: 'deadline_24h', timeMs: deadlineMs - 24 * 60 * 60 * 1000 },
-    { type: 'deadline_2h', timeMs: deadlineMs - 2 * 60 * 60 * 1000 },
-    { type: 'deadline_due', timeMs: deadlineMs },
-    { type: 'overdue_daily', timeMs: deadlineMs + 24 * 60 * 60 * 1000 }
-  ];
+  const reminderConfigs: Array<{ type: ScheduledReminderType; timeMs: number }> = DEADLINE_REMINDER_OFFSETS.map(
+    ({ type, offsetMs }) => ({
+      type,
+      timeMs: deadlineMs + offsetMs
+    })
+  );
 
   const scheduled: ScheduledReminder[] = [];
   const statements: DbBatchStatement[] = [cancelStatement];
