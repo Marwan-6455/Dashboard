@@ -5,6 +5,7 @@ import type { Db, DbBatchStatement } from '../db/db.js';
 import { asDb } from '../db/sqliteDb.js';
 import { Review, ReviewChecklistItem, ReviewDecision } from '../types/index.js';
 import { buildActivityStatement, buildGuardedActivityStatement } from './activityService.js';
+import { getEffectiveRoles } from './effectiveRoles.js';
 
 export const DEFAULT_REVIEW_CHECKLIST: ReviewChecklistItem[] = [
   { id: 'chk_scope', label: 'Correct task and scope alignment', passed: false },
@@ -141,11 +142,29 @@ export async function submitReviewDecision(
     throw err;
   }
 
-  // If reviewerId does not match assigned reviewer_id, ensure reviewer has admin/reviewer role
+  const task = await db.get<{ workspace_id: string | null }>(
+    'SELECT workspace_id FROM tasks WHERE id = ?',
+    [review.task_id]
+  );
+  const workspaceId = task?.workspace_id || 'ws_cindermarch';
+  const effectiveRoles = await getEffectiveRoles(reviewerId, workspaceId, db);
+
+  // An inactive or missing membership carries no review authority at all.
+  if (effectiveRoles.size === 0) {
+    const err: any = new Error('Unauthorized: You are not the assigned reviewer or an authorized reviewer.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  // If reviewerId does not match assigned reviewer_id, ensure reviewer has admin/reviewer authority
   if (review.reviewer_id !== reviewerId) {
-    const user = await db.get<{ roles: string }>('SELECT roles FROM users WHERE id = ?', [reviewerId]);
-    const roles: string[] = user ? JSON.parse(user.roles) : [];
-    if (!roles.includes('admin') && !roles.includes('reviewer')) {
+    const isAuthorizedReviewer =
+      effectiveRoles.has('reviewer') ||
+      effectiveRoles.has('admin') ||
+      effectiveRoles.has('super_admin') ||
+      effectiveRoles.has('owner');
+
+    if (!isAuthorizedReviewer) {
       const err: any = new Error('Unauthorized: You are not the assigned reviewer or an authorized reviewer.');
       err.statusCode = 403;
       throw err;
@@ -195,7 +214,7 @@ export async function submitReviewDecision(
       sql: `
         UPDATE tasks
         SET status = 'Changes Requested', updated_at = ?
-        WHERE id = ? AND ${reviewGuardClause}
+        WHERE id = ? AND status = 'Ready for Review' AND ${reviewGuardClause}
       `,
       params: [now, review.task_id, ...reviewGuardParams]
     });
@@ -204,7 +223,7 @@ export async function submitReviewDecision(
       sql: `
         UPDATE tasks
         SET status = 'Blocked', updated_at = ?
-        WHERE id = ? AND ${reviewGuardClause}
+        WHERE id = ? AND status = 'Ready for Review' AND ${reviewGuardClause}
       `,
       params: [now, review.task_id, ...reviewGuardParams]
     });
