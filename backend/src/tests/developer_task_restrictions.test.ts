@@ -551,7 +551,7 @@ describe('Cindermarch Engine Hub — Restrict Task Creation, Editing, and Self-A
     expect(task.id).toBe(existingTaskId);
     expect(task.title).toBe('Initial Physics Engine Task');
     expect(task.owner_id).toBe(devJoeId);
-    expect(task.deadline).toBe('2026-11-01T18:00:00Z');
+    expect(task.deadline).toBe('2026-11-01T18:00:00.000Z');
 
     // Check activity history
     const activities = db.prepare('SELECT * FROM activity_events WHERE related_task_id = ?').all(existingTaskId) as any[];

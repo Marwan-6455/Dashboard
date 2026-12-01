@@ -19,6 +19,7 @@ import { evaluateCompletionGates } from '../services/gateService.js';
 import { extendTaskDeadline, exemptTaskDeadline } from '../services/strikeService.js';
 import { TaskAuthService } from '../services/taskAuthService.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { normalizeDeadlineInput } from '../utils/deadlineInput.js';
 
 export const taskRouter = Router();
 
@@ -82,22 +83,68 @@ taskRouter.get('/:id/gates', asyncHandler(async (req: AuthenticatedRequest, res:
   }
 }));
 
+const deadlineSchema = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === undefined || val === null) {
+      return val;
+    }
+    try {
+      return normalizeDeadlineInput(val);
+    } catch {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Invalid deadline'
+      });
+      return z.NEVER;
+    }
+  });
+
 const createTaskSchema = z.object({
-  title: z.string().min(3, 'Title must be at least 3 characters'),
-  description: z.string().min(5, 'Description must be at least 5 characters'),
+  title: z.string().min(3, 'Title must be at least 3 characters').max(200, 'Title must be at most 200 characters'),
+  description: z.string().min(5, 'Description must be at least 5 characters').max(10000, 'Description must be at most 10000 characters'),
   projectId: z.string().optional(),
   workspaceId: z.string().optional(),
   teamId: z.string().nullable().optional(),
   category: z.string().optional(),
-  estimatedEffort: z.string().optional(),
-  actualEffort: z.string().optional(),
-  tags: z.array(z.string()).optional(),
+  estimatedEffort: z.string().nullable().optional(),
+  actualEffort: z.string().nullable().optional(),
+  tags: z
+    .array(z.string().max(50, 'Each tag must be at most 50 characters'))
+    .max(20, 'At most 20 tags are allowed')
+    .optional(),
   ownerId: z.string().nullable().optional(),
   reviewerId: z.string().nullable().optional(),
   priority: z.enum(['P0', 'P1', 'P2']).optional(),
-  status: z.enum(['Backlog', 'In Progress', 'Ready for Review', 'Changes Requested', 'Ready to Integrate', 'Verified Complete', 'Blocked']).optional(),
-  deadline: z.string().nullable().optional(),
+  status: z.enum(['Backlog', 'In Progress']).optional(),
+  deadline: deadlineSchema,
   acceptanceCriteria: z.array(z.string()).optional()
+});
+
+const updateTaskSchema = z.object({
+  title: z.string().min(3, 'Title must be at least 3 characters').max(200, 'Title must be at most 200 characters').optional(),
+  description: z.string().min(5, 'Description must be at least 5 characters').max(10000, 'Description must be at most 10000 characters').optional(),
+  category: z.string().nullable().optional(),
+  priority: z.enum(['P0', 'P1', 'P2']).optional(),
+  teamId: z.string().nullable().optional(),
+  ownerId: z.string().nullable().optional(),
+  reviewerId: z.string().nullable().optional(),
+  deadline: deadlineSchema,
+  estimatedEffort: z.string().nullable().optional(),
+  actualEffort: z.string().nullable().optional(),
+  tags: z
+    .array(z.string().max(50, 'Each tag must be at most 50 characters'))
+    .max(20, 'At most 20 tags are allowed')
+    .nullable()
+    .optional(),
+  isChangesetExempt: z.boolean().optional(),
+  changesetExemptionReason: z.string().nullable().optional(),
+  isTestExempt: z.boolean().optional(),
+  testExemptionReason: z.string().nullable().optional(),
+  isDeadlineExempt: z.boolean().optional(),
+  deadlineExemptionReason: z.string().nullable().optional()
 });
 
 taskRouter.post('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -121,8 +168,14 @@ taskRouter.post('/', asyncHandler(async (req: AuthenticatedRequest, res: Respons
 }));
 
 taskRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  const parseResult = updateTaskSchema.safeParse(req.body);
+  if (!parseResult.success) {
+    res.status(400).json({ error: parseResult.error.errors[0].message });
+    return;
+  }
+
   try {
-    const updated = await updateTask(req.params.id, req.body, req.user!.id);
+    const updated = await updateTask(req.params.id, parseResult.data, req.user!.id);
     res.json({ task: updated });
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });

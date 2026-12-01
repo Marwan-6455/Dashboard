@@ -6,6 +6,7 @@ import { recordActivity } from './activityService.js';
 import { createNotification } from './notificationService.js';
 import { scheduleTaskReminders, cancelTaskReminders } from './reminderScheduler.js';
 import { TaskAuthService, assertActiveMember } from './taskAuthService.js';
+import { normalizeDeadlineInput } from '../utils/deadlineInput.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
 export function generateTaskId(
@@ -311,6 +312,23 @@ export async function createTask(
   const category = data.category || 'Gameplay';
   const priority = data.priority || 'P1';
   const status = data.status || 'Backlog';
+  if (status !== 'Backlog' && status !== 'In Progress') {
+    const err: any = new Error("Tasks can only be created with status 'Backlog' or 'In Progress'.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let normalizedDeadline: string | null = null;
+  if (typeof data.deadline === 'string') {
+    try {
+      normalizedDeadline = normalizeDeadlineInput(data.deadline);
+    } catch (err: any) {
+      const badErr: any = new Error(err?.message || 'Invalid deadline');
+      badErr.statusCode = 400;
+      throw badErr;
+    }
+  }
+
   const tagsJson = data.tags ? JSON.stringify(data.tags) : null;
 
   const stmt = db.prepare(`
@@ -337,7 +355,7 @@ export async function createTask(
     data.reviewerId || null,
     priority,
     status,
-    data.deadline || null,
+    normalizedDeadline,
     creatorId,
     now,
     now
@@ -368,8 +386,8 @@ export async function createTask(
   );
 
   // Schedule persistent deadline reminders if deadline provided
-  if (data.deadline) {
-    await scheduleTaskReminders(id, data.deadline, workspaceId, db);
+  if (normalizedDeadline) {
+    await scheduleTaskReminders(id, normalizedDeadline, workspaceId, db);
   }
 
   if (data.ownerId && data.ownerId !== creatorId) {
@@ -434,6 +452,76 @@ export async function updateTask(
   const now = new Date().toISOString();
   const tagsJson = updates.tags !== undefined ? (updates.tags ? JSON.stringify(updates.tags) : null) : existing.tags_json;
 
+  let nextDeadline: string | null = existing.deadline;
+  if (updates.deadline !== undefined) {
+    if (updates.deadline === null) {
+      nextDeadline = null;
+    } else {
+      try {
+        nextDeadline = normalizeDeadlineInput(updates.deadline);
+      } catch (err: any) {
+        const badErr: any = new Error(err?.message || 'Invalid deadline');
+        badErr.statusCode = 400;
+        throw badErr;
+      }
+    }
+  }
+
+  const resolveExemption = (
+    flag: boolean | undefined,
+    reasonInput: string | null | undefined,
+    approvedByInput: string | null | undefined,
+    existingFlag: unknown,
+    existingReason: string | null,
+    existingApprovedBy: string | null
+  ): { reason: string | null; approvedBy: string | null } => {
+    const wasExempt = Boolean(existingFlag);
+    if (flag === true) {
+      const effectiveReason = reasonInput !== undefined ? reasonInput : existingReason;
+      if (typeof effectiveReason !== 'string' || !effectiveReason.trim()) {
+        const badErr: any = new Error('A documented reason is required when enabling an exemption.');
+        badErr.statusCode = 400;
+        throw badErr;
+      }
+      return {
+        reason: effectiveReason.trim(),
+        approvedBy: wasExempt ? (existingApprovedBy ?? actorId) : actorId
+      };
+    }
+    if (flag === false) {
+      return { reason: null, approvedBy: null };
+    }
+    return {
+      reason: reasonInput !== undefined ? reasonInput : existingReason,
+      approvedBy: approvedByInput !== undefined ? approvedByInput : existingApprovedBy
+    };
+  };
+
+  const changesetEx = resolveExemption(
+    updates.isChangesetExempt,
+    updates.changesetExemptionReason,
+    updates.changesetExemptApprovedBy,
+    existing.is_changeset_exempt,
+    existing.changeset_exemption_reason,
+    existing.changeset_exempt_approved_by
+  );
+  const testEx = resolveExemption(
+    updates.isTestExempt,
+    updates.testExemptionReason,
+    updates.testExemptApprovedBy,
+    existing.is_test_exempt,
+    existing.test_exemption_reason,
+    existing.test_exempt_approved_by
+  );
+  const deadlineEx = resolveExemption(
+    updates.isDeadlineExempt,
+    updates.deadlineExemptionReason,
+    updates.deadlineExemptApprovedBy,
+    existing.is_deadline_exempt,
+    existing.deadline_exemption_reason,
+    existing.deadline_exempt_approved_by
+  );
+
   const stmt = db.prepare(`
     UPDATE tasks SET
       title = COALESCE(?, title),
@@ -478,16 +566,16 @@ export async function updateTask(
     updates.ownerId !== undefined ? updates.ownerId : existing.owner_id,
     updates.reviewerId !== undefined ? updates.reviewerId : existing.reviewer_id,
     updates.priority ?? null,
-    updates.deadline !== undefined ? updates.deadline : existing.deadline,
+    nextDeadline,
     updates.isChangesetExempt !== undefined ? (updates.isChangesetExempt ? 1 : 0) : null,
-    updates.changesetExemptionReason !== undefined ? updates.changesetExemptionReason : existing.changeset_exemption_reason,
-    updates.changesetExemptApprovedBy !== undefined ? updates.changesetExemptApprovedBy : existing.changeset_exempt_approved_by,
+    changesetEx.reason,
+    changesetEx.approvedBy,
     updates.isTestExempt !== undefined ? (updates.isTestExempt ? 1 : 0) : null,
-    updates.testExemptionReason !== undefined ? updates.testExemptionReason : existing.test_exemption_reason,
-    updates.testExemptApprovedBy !== undefined ? updates.testExemptApprovedBy : existing.test_exempt_approved_by,
+    testEx.reason,
+    testEx.approvedBy,
     updates.isDeadlineExempt !== undefined ? (updates.isDeadlineExempt ? 1 : 0) : null,
-    updates.deadlineExemptionReason !== undefined ? updates.deadlineExemptionReason : existing.deadline_exemption_reason,
-    updates.deadlineExemptApprovedBy !== undefined ? updates.deadlineExemptApprovedBy : existing.deadline_exempt_approved_by,
+    deadlineEx.reason,
+    deadlineEx.approvedBy,
     updates.extendedDeadline !== undefined ? updates.extendedDeadline : existing.extended_deadline,
     updates.deadlineExtensionReason !== undefined ? updates.deadlineExtensionReason : existing.deadline_extension_reason,
     updates.deadlineExtensionApprovedBy !== undefined ? updates.deadlineExtensionApprovedBy : existing.deadline_extension_approved_by,
@@ -506,9 +594,9 @@ export async function updateTask(
   }
 
   // Handle deadline change & persistent reminder recalculation
-  if (updates.deadline !== undefined && updates.deadline !== existing.deadline) {
-    await recordActivity(actorId, 'deadline_changed', taskId, existing.deadline, updates.deadline, 'application', null, db);
-    await scheduleTaskReminders(taskId, updates.deadline, existing.workspace_id, db);
+  if (updates.deadline !== undefined && nextDeadline !== existing.deadline) {
+    await recordActivity(actorId, 'deadline_changed', taskId, existing.deadline, nextDeadline, 'application', null, db);
+    await scheduleTaskReminders(taskId, nextDeadline, existing.workspace_id, db);
   }
 
   if (updates.ownerId !== undefined && updates.ownerId !== existing.owner_id) {

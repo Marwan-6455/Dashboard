@@ -249,7 +249,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
     expect(task.project_id).toBe('eclipsed');
     expect(task.owner_id).toBe(devId);
     expect(task.priority).toBe('P1');
-    expect(task.deadline).toBe('2026-11-05T18:00:00Z');
+    expect(task.deadline).toBe('2026-11-05T18:00:00.000Z');
   });
 
   // 7. The Apex Authority manages the two Super Admin appointments
@@ -380,11 +380,12 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
         projectId: 'terminal-6',
         ownerId: devId,
         reviewerId: revId,
-        status: 'Ready for Review'
+        status: 'In Progress'
       },
       mgrId,
       db
     );
+    await updateTaskStatus(task.id, 'Ready for Review', devId, db);
 
     const review = await createReviewRequest(
       { taskId: task.id, developerId: devId, reviewerId: revId },
