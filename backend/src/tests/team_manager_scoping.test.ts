@@ -280,7 +280,7 @@ describe('Strict team-manager scoping and 403 role permission failures', () => {
     expect(wrongProject.statusCode).toBe(403);
   });
 
-  it('task-without-team allows create and edit in managed project but denies delete', async () => {
+  it('task-without-team allows create, edit and delete in managed project', async () => {
     const createNoTeam = await TaskAuthService.verifyCanCreateTask(
       'usr_mgr',
       { workspaceId: WS, teamId: null, projectId: 'proj_a' },
@@ -301,7 +301,60 @@ describe('Strict team-manager scoping and 403 role permission failures', () => {
       { id: 'T-NOTEAM', workspace_id: WS, team_id: null, project_id: 'proj_a', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
       db
     );
-    expect(deleteNoTeam.allowed).toBe(false);
-    expect(deleteNoTeam.statusCode).toBe(403);
+    expect(deleteNoTeam.allowed).toBe(true);
+  });
+
+  it('a manager cannot delete a task whose team_id they do not manage', async () => {
+    const res = await TaskAuthService.verifyCanDeleteTask(
+      'usr_mgr',
+      { id: 'T-OTHER-TEAM', workspace_id: WS, team_id: 'team_b', project_id: 'proj_a', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
+      db
+    );
+    expect(res.allowed).toBe(false);
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('a manager cannot delete a team-less task in an unmanaged project', async () => {
+    const res = await TaskAuthService.verifyCanDeleteTask(
+      'usr_mgr',
+      { id: 'T-UNMANAGED-PROJ', workspace_id: WS, team_id: null, project_id: 'proj_b', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
+      db
+    );
+    expect(res.allowed).toBe(false);
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('a manager cannot delete a task with a managed team_id but an unmanaged project_id', async () => {
+    const res = await TaskAuthService.verifyCanDeleteTask(
+      'usr_mgr',
+      { id: 'T-MIXED', workspace_id: WS, team_id: 'team_a', project_id: 'proj_b', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
+      db
+    );
+    expect(res.allowed).toBe(false);
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('a suspended manager cannot delete a task', async () => {
+    db.prepare(`
+      UPDATE workspace_members SET status = 'suspended', is_suspended = 1 WHERE workspace_id = ? AND user_id = ?
+    `).run(WS, 'usr_mgr');
+
+    const res = await TaskAuthService.verifyCanDeleteTask(
+      'usr_mgr',
+      { id: 'T-SUSP-MGR', workspace_id: WS, team_id: 'team_a', project_id: 'proj_a', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
+      db
+    );
+    expect(res.allowed).toBe(false);
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('a developer cannot delete a task', async () => {
+    const res = await TaskAuthService.verifyCanDeleteTask(
+      'usr_dev',
+      { id: 'T-DEV', workspace_id: WS, team_id: 'team_a', project_id: 'proj_a', owner_id: 'usr_dev', reviewer_id: 'usr_dev' },
+      db
+    );
+    expect(res.allowed).toBe(false);
+    expect(res.statusCode).toBe(403);
   });
 });

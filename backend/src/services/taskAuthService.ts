@@ -319,14 +319,23 @@ export class TaskAuthService {
     }
 
     if (perms.isTeamManager) {
-      if (existingTask.team_id && perms.managedTeamIds.includes(existingTask.team_id)) {
-        return { allowed: true };
+      if (existingTask.team_id && !perms.managedTeamIds.includes(existingTask.team_id)) {
+        return {
+          allowed: false,
+          statusCode: 403,
+          error: 'Access denied: You are not authorized to delete tasks for this team.'
+        };
       }
-      return {
-        allowed: false,
-        statusCode: 403,
-        error: 'Access denied: You are not authorized to delete tasks for this team.'
-      };
+
+      if (existingTask.project_id && !perms.managedProjectIds.includes(existingTask.project_id)) {
+        return {
+          allowed: false,
+          statusCode: 403,
+          error: 'Access denied: You are not authorized to manage tasks for this project.'
+        };
+      }
+
+      return { allowed: true };
     }
 
     return {
