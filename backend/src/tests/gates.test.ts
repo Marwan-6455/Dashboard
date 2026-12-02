@@ -336,9 +336,8 @@ describe('Completion Gates & Verification Logic', () => {
       expect(gateStatus.gates.testReports.detail).toBe(
         'Latest test run failed: Core on revision cs:red (linked revision). A later passing report is required.'
       );
-      expect(gateStatus.reasons).toContain(
-        'Latest test run failed: Core on revision cs:red (linked revision). A later passing report is required.'
-      );
+      expect(gateStatus.passed).toBe(true);
+      expect(gateStatus.reasons).toEqual([]);
     });
 
     it('Not Run after Passed still passes', async () => {
@@ -438,6 +437,72 @@ describe('Completion Gates & Verification Logic', () => {
       expect(gateStatus.gates.testReports.detail).toBe('Test report verification is optional by hub policy.');
       expect(gateStatus.reasons).toHaveLength(0);
       expect(gateStatus.passed).toBe(true);
+    });
+  });
+
+  describe('at least 1 of 4 core completion gates policy', () => {
+    it('blocks Verified Complete (422) when 0 of 4 core gates are satisfied', async () => {
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
+        VALUES ('T6-ENG-0OF4', 'Zero Gates Task', 'Description', 'terminal-6', 'usr_yehia', 'usr_lead', 'P1', 'In Progress', 'usr_lead', ?, ?)
+      `).run(now, now);
+
+      const gateStatus = await evaluateCompletionGates('T6-ENG-0OF4', db);
+      expect(gateStatus.passed).toBe(false);
+      expect(gateStatus.reasons).toHaveLength(4);
+
+      await expect(
+        updateTaskStatus('T6-ENG-0OF4', 'Verified Complete', 'usr_lead', db)
+      ).rejects.toMatchObject({ statusCode: 422 });
+    });
+
+    it('allows Verified Complete when only Acceptance Criteria (1 of 4) is satisfied', async () => {
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
+        VALUES ('T6-ENG-1OF4-AC', 'Only Criteria Task', 'Description', 'terminal-6', 'usr_yehia', 'usr_lead', 'P1', 'In Progress', 'usr_lead', ?, ?)
+      `).run(now, now);
+
+      db.prepare(`
+        INSERT INTO task_acceptance_criteria (id, task_id, title, is_satisfied, satisfied_at, satisfied_by, created_at)
+        VALUES ('tac_1of4', 'T6-ENG-1OF4-AC', 'Done', 1, ?, 'usr_yehia', ?)
+      `).run(now, now);
+
+      const gateStatus = await evaluateCompletionGates('T6-ENG-1OF4-AC', db);
+      expect(gateStatus.gates.acceptanceCriteria.passed).toBe(true);
+      expect(gateStatus.gates.changesetLinked.passed).toBe(false);
+      expect(gateStatus.gates.evidence.passed).toBe(false);
+      expect(gateStatus.gates.testReports.passed).toBe(false);
+      expect(gateStatus.passed).toBe(true);
+      expect(gateStatus.reasons).toEqual([]);
+
+      const updated = await updateTaskStatus('T6-ENG-1OF4-AC', 'Verified Complete', 'usr_lead', db);
+      expect(updated.status).toBe('Verified Complete');
+    });
+
+    it('allows Verified Complete when only Evidence (1 of 4) is attached', async () => {
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO tasks (id, title, description, project_id, owner_id, reviewer_id, priority, status, creator_id, created_at, updated_at)
+        VALUES ('T6-ENG-1OF4-EV', 'Only Evidence Task', 'Description', 'terminal-6', 'usr_yehia', 'usr_lead', 'P1', 'In Progress', 'usr_lead', ?, ?)
+      `).run(now, now);
+
+      db.prepare(`
+        INSERT INTO evidence (id, task_id, uploader_id, original_filename, stored_filename, file_path, content_type, file_size, evidence_type, description, created_at)
+        VALUES ('ev_1of4', 'T6-ENG-1OF4-EV', 'usr_yehia', 'proof.png', 'proof.png', 'uploads/proof.png', 'image/png', 100, 'screenshot', 'Proof', ?)
+      `).run(now);
+
+      const gateStatus = await evaluateCompletionGates('T6-ENG-1OF4-EV', db);
+      expect(gateStatus.gates.acceptanceCriteria.passed).toBe(false);
+      expect(gateStatus.gates.changesetLinked.passed).toBe(false);
+      expect(gateStatus.gates.evidence.passed).toBe(true);
+      expect(gateStatus.gates.testReports.passed).toBe(false);
+      expect(gateStatus.passed).toBe(true);
+      expect(gateStatus.reasons).toEqual([]);
+
+      const updated = await updateTaskStatus('T6-ENG-1OF4-EV', 'Verified Complete', 'usr_lead', db);
+      expect(updated.status).toBe('Verified Complete');
     });
   });
 });

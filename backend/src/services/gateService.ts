@@ -34,6 +34,7 @@ export async function evaluateCompletionGates(
         allowTestExemptions: true
       };
 
+  const coreGateReasons: string[] = [];
   const reasons: string[] = [];
 
   // Gate 1: Acceptance Criteria
@@ -48,11 +49,11 @@ export async function evaluateCompletionGates(
     if (totalCriteria === 0) {
       criteriaPassed = false;
       criteriaDetail = 'No acceptance criteria defined for this task. At least one criterion is required.';
-      reasons.push(criteriaDetail);
+      coreGateReasons.push(criteriaDetail);
     } else if (satisfiedCriteria < totalCriteria) {
       criteriaPassed = false;
       criteriaDetail = `${satisfiedCriteria} of ${totalCriteria} acceptance criteria satisfied. All criteria must be satisfied.`;
-      reasons.push(criteriaDetail);
+      coreGateReasons.push(criteriaDetail);
     } else {
       criteriaDetail = `All ${totalCriteria} acceptance criteria satisfied.`;
     }
@@ -78,7 +79,7 @@ export async function evaluateCompletionGates(
     if (changesets.length === 0) {
       changesetPassed = false;
       changesetDetail = 'No UVCS changeset linked. At least one changeset must be recorded, or an authorized exemption must be filed.';
-      reasons.push(changesetDetail);
+      coreGateReasons.push(changesetDetail);
     } else {
       changesetDetail = `${changesets.length} UVCS changeset(s) linked: ${changesets.map((c) => c.changeset_id).join(', ')}`;
     }
@@ -103,7 +104,6 @@ export async function evaluateCompletionGates(
   if (config.requirePeerReview) {
     if (reviews.length === 0) {
       peerReviewDetail = 'No peer reviews have been conducted for this task. An approved peer review is required.';
-      reasons.push(peerReviewDetail);
     } else {
       // Find latest approved review
       const latestApproved = reviews.find((r) => r.decision === 'Approved');
@@ -111,7 +111,6 @@ export async function evaluateCompletionGates(
       if (!latestApproved) {
         const latestReview = reviews[0];
         peerReviewDetail = `Latest review decision is "${latestReview.decision}". Work must be Approved before completion.`;
-        reasons.push(peerReviewDetail);
       } else {
         // Check self-review restriction
         if (latestApproved.reviewer_id === task.owner_id) {
@@ -141,7 +140,7 @@ export async function evaluateCompletionGates(
     if (evidenceList.length === 0) {
       evidencePassed = false;
       evidenceDetail = 'No verification evidence (screenshot, video, test/build log) attached to this task.';
-      reasons.push(evidenceDetail);
+      coreGateReasons.push(evidenceDetail);
     } else {
       evidenceDetail = `${evidenceList.length} evidence artifact(s) attached.`;
     }
@@ -168,7 +167,7 @@ export async function evaluateCompletionGates(
     if (reports.length === 0) {
       testsPassed = false;
       testDetail = 'No test reports found for this task or its linked changesets. A passing test run is required.';
-      reasons.push(testDetail);
+      coreGateReasons.push(testDetail);
     } else {
       // Only a real outcome is decisive; "Not Run" carries no signal either way.
       const isDecisive = (r: any) => r.result === 'Passed' || r.result === 'Failed' || r.result === 'Error';
@@ -209,12 +208,12 @@ export async function evaluateCompletionGates(
         const failed = failedStreams[0];
         testsPassed = false;
         testDetail = `Latest test run failed: ${failed.latest.test_suite} on revision ${failed.latest.revision} (${failed.scope}). A later passing report is required.`;
-        reasons.push(testDetail);
+        coreGateReasons.push(testDetail);
       } else if (passedStreams.length === 0) {
         // Reports exist but none of them recorded a decisive outcome (all "Not Run").
         testsPassed = false;
         testDetail = 'No passing test report on record.';
-        reasons.push(testDetail);
+        coreGateReasons.push(testDetail);
       } else {
         testsPassed = true;
         testDetail = `${passedReports.length} passing test report(s) found (Latest: ${passedReports[0].test_suite} on revision ${passedReports[0].revision}).`;
@@ -246,16 +245,17 @@ export async function evaluateCompletionGates(
     depDetail = 'No blocking dependencies.';
   }
 
-  const allPassed =
-    criteriaPassed &&
-    changesetPassed &&
-    peerReviewPassed &&
-    evidencePassed &&
-    testsPassed &&
-    dependenciesPassed;
+  const satisfiedCoreGatesCount = [criteriaPassed, changesetPassed, evidencePassed, testsPassed].filter(Boolean).length;
+  const hasCoreGate = satisfiedCoreGatesCount >= 1;
+
+  if (!hasCoreGate) {
+    reasons.push(...coreGateReasons);
+  }
+
+  const canComplete = hasCoreGate && !isSelfReview && dependenciesPassed;
 
   return {
-    passed: allPassed,
+    passed: canComplete,
     gates: {
       acceptanceCriteria: {
         passed: criteriaPassed,

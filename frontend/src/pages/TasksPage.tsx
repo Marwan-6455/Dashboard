@@ -1017,7 +1017,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 
             <div className="modal-body">
               <div className="alert alert-error" style={{ marginBottom: '16px' }}>
-                <strong>Quality Standard Enforced:</strong> Task cannot transition to "Verified Complete" until all mandatory completion gates pass.
+                <strong>Quality Standard Enforced:</strong> Task cannot transition to "Verified Complete" until at least 1 of the 4 completion gates is satisfied (with no blocking dependencies or self-approval).
               </div>
 
               <div style={{ marginBottom: '16px' }}>

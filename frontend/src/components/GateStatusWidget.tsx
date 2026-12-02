@@ -19,6 +19,12 @@ export const GateStatusWidget: React.FC<GateStatusWidgetProps> = ({ gateStatus, 
   }
 
   const { passed, gates, reasons } = gateStatus;
+  const coreGatesSatisfied = [
+    gates.acceptanceCriteria.passed,
+    gates.changesetLinked.passed,
+    gates.evidence.passed,
+    gates.testReports.passed
+  ].filter(Boolean).length;
 
   return (
     <div className="gate-widget">
@@ -41,7 +47,7 @@ export const GateStatusWidget: React.FC<GateStatusWidgetProps> = ({ gateStatus, 
           <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
           <div>
             <div style={{ fontWeight: 600, marginBottom: '2px' }}>
-              Completion blocked by {reasons.length} requirement(s):
+              Completion blocked ({coreGatesSatisfied} / 4 verification gates satisfied):
             </div>
             <ul style={{ paddingLeft: '18px', marginTop: '4px' }}>
               {reasons.map((r, i) => (
@@ -56,7 +62,7 @@ export const GateStatusWidget: React.FC<GateStatusWidgetProps> = ({ gateStatus, 
         <div className="alert alert-success" style={{ marginBottom: '14px', fontSize: '12.5px' }}>
           <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
           <div>
-            All mandatory verification gates satisfied! This task meets studio standards and can be marked <strong>Verified Complete</strong>.
+            Verification gate threshold met ({coreGatesSatisfied} / 4 core gates satisfied). This task can be marked <strong>Verified Complete</strong>.
           </div>
         </div>
       )}

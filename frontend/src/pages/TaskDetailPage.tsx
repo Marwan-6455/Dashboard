@@ -537,7 +537,7 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
           >
             <CheckCircle2 size={18} color="var(--status-complete)" />
             <div style={{ fontSize: '13px', color: 'var(--status-complete)', fontWeight: 600 }}>
-              VERIFIED COMPLETE: All six completion gates satisfied and audited.
+              VERIFIED COMPLETE: Verification gate threshold satisfied and audited.
             </div>
           </div>
         );
