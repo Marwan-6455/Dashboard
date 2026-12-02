@@ -18,6 +18,7 @@ import {
   generateTaskId,
   getTaskById,
   getTaskRequests,
+  getTaskRow,
   getTasks,
   requestDeadlineExtension,
   requestNewTask,
@@ -25,6 +26,7 @@ import {
   updateTask,
   updateTaskStatus,
 } from '../services/taskService.js';
+import { asDb } from '../db/sqliteDb.js';
 import {
   buildBatch4ParityFixture,
   FIXED_NOW,
@@ -48,97 +50,123 @@ describe('Batch 4 taskService golden characterization', () => {
   });
 
   describe('generateTaskId', () => {
-    it('returns T6-ENG-001 on an empty tasks table', () => {
+    it('returns T6-ENG-001 on an empty tasks table', async () => {
       const emptyDb = new DatabaseSync(':memory:');
       emptyDb.exec('PRAGMA foreign_keys = ON;');
       runMigrations(emptyDb);
       try {
-        expect(generateTaskId(emptyDb)).toBe('T6-ENG-001');
+        expect(await generateTaskId(emptyDb)).toBe('T6-ENG-001');
       } finally {
         emptyDb.close();
       }
     });
 
-    it('increments from existing T6-ENG tasks', () => {
+    it('increments from existing T6-ENG tasks', async () => {
       db.prepare("DELETE FROM tasks WHERE id NOT LIKE 'T6-ENG-%'").run();
       db.prepare(`
         INSERT INTO tasks (id, title, description, project_id, priority, status, creator_id, created_at, updated_at)
         VALUES ('T6-ENG-007', 'Existing', 'Desc', 'terminal-6', 'P1', 'Backlog', 'usr_mgr', ?, ?)
       `).run(FIXED_NOW_ISO, FIXED_NOW_ISO);
 
-      expect(generateTaskId('terminal-6', db)).toBe('T6-ENG-008');
+      expect(await generateTaskId('terminal-6', db)).toBe('T6-ENG-008');
     });
 
-    it('uses ECL-ENG prefix for eclipsed project', () => {
-      expect(generateTaskId('eclipsed', db)).toBe('ECL-ENG-002');
+    it('uses ECL-ENG prefix for eclipsed project', async () => {
+      expect(await generateTaskId('eclipsed', db)).toBe('ECL-ENG-002');
     });
 
-    it('falls back to timestamp suffix when latest matching ID is non-numeric', () => {
+    it('returns the next number from the numeric maximum when a non-numeric ID exists', async () => {
       db.prepare(`
         INSERT INTO tasks (id, title, description, project_id, priority, status, creator_id, created_at, updated_at)
-        VALUES ('T6-ENG-ZZZ', 'Non numeric', 'Desc', 'terminal-6', 'P1', 'Backlog', 'usr_mgr', ?, ?)
+        VALUES ('T6-ENG-ABC', 'Non numeric', 'Desc', 'terminal-6', 'P1', 'Backlog', 'usr_mgr', ?, ?)
       `).run(FIXED_NOW_ISO, FIXED_NOW_ISO);
 
-      const expectedSuffix = String(FIXED_NOW.getTime()).slice(-4);
-      expect(generateTaskId('terminal-6', db)).toBe(`T6-ENG-${expectedSuffix}`);
+      expect(await generateTaskId('terminal-6', db)).toBe('T6-ENG-001');
     });
 
-    it.todo('generateTaskId after T6-ENG-999 should increment numerically past 999 instead of colliding via lexicographical ORDER BY id DESC');
+    it('increments numerically past 999', async () => {
+      db.prepare("DELETE FROM tasks WHERE id NOT LIKE 'T6-ENG-%'").run();
+      db.prepare(`
+        INSERT INTO tasks (id, title, description, project_id, priority, status, creator_id, created_at, updated_at)
+        VALUES ('T6-ENG-999', 'Existing max', 'Desc', 'terminal-6', 'P1', 'Backlog', 'usr_mgr', ?, ?)
+      `).run(FIXED_NOW_ISO, FIXED_NOW_ISO);
+
+      expect(await generateTaskId('terminal-6', db)).toBe('T6-ENG-1000');
+    });
+  });
+
+  describe('getTaskRow', () => {
+    it('returns the bare tasks row and null for a missing ID, running one query', async () => {
+      const wrapped = asDb(db);
+      const spy = vi.spyOn(wrapped, 'get');
+
+      const row = await getTaskRow('T6-PASS', wrapped);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0]).toBe('SELECT * FROM tasks WHERE id = ?');
+      expect(spy.mock.calls[0][1]).toEqual(['T6-PASS']);
+      expect(row).toMatchObject({ id: 'T6-PASS', title: 'Passing Task', project_id: 'terminal-6' });
+      expect(row).not.toHaveProperty('acceptance_criteria');
+      expect(row).not.toHaveProperty('team_name');
+
+      spy.mockClear();
+      expect(await getTaskRow('T6-DOES-NOT-EXIST', wrapped)).toBeNull();
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('getTasks', () => {
-    it('filters by status, ownerId, reviewerId, priority, projectId, workspaceId, teamId, category, and myTasksUserId', () => {
-      const byStatus = getTasks({ workspaceId: 'ws_cindermarch', status: 'Blocked' }, db);
+    it('filters by status, ownerId, reviewerId, priority, projectId, workspaceId, teamId, category, and myTasksUserId', async () => {
+      const byStatus = await getTasks({ workspaceId: 'ws_cindermarch', status: 'Blocked' }, db);
       expect(byStatus.map((t) => t.id)).toEqual(['T6-B4-BLOCKED']);
 
-      const byOwner = getTasks({ workspaceId: 'ws_cindermarch', ownerId: 'usr_designer' }, db);
+      const byOwner = await getTasks({ workspaceId: 'ws_cindermarch', ownerId: 'usr_designer' }, db);
       expect(byOwner.map((t) => t.id)).toEqual(['T6-B4-BLOCKED']);
 
-      const byReviewer = getTasks({ workspaceId: 'ws_cindermarch', reviewerId: 'usr_dev' }, db);
+      const byReviewer = await getTasks({ workspaceId: 'ws_cindermarch', reviewerId: 'usr_dev' }, db);
       expect(byReviewer.map((t) => t.id)).toEqual(['T6-FAIL-SELFREV']);
 
-      const byPriority = getTasks({ workspaceId: 'ws_cindermarch', priority: 'P0' }, db);
+      const byPriority = await getTasks({ workspaceId: 'ws_cindermarch', priority: 'P0' }, db);
       expect(byPriority.map((t) => t.id)).toEqual(['T6-B4-OVERDUE-EXT', 'T6-PASS']);
 
-      const byProject = getTasks({ workspaceId: 'ws_cindermarch', projectId: 'eclipsed' }, db);
+      const byProject = await getTasks({ workspaceId: 'ws_cindermarch', projectId: 'eclipsed' }, db);
       expect(byProject.map((t) => t.id)).toEqual(['ECL-ENG-001', 'T6-B4-BLOCKED']);
 
-      const byTeamId = getTasks({ workspaceId: 'ws_cindermarch', teamId: 'team_story' }, db);
+      const byTeamId = await getTasks({ workspaceId: 'ws_cindermarch', teamId: 'team_story' }, db);
       expect(byTeamId.map((t) => t.id)).toEqual(['ECL-ENG-001', 'T6-B4-BLOCKED']);
 
-      const byTeamSlug = getTasks({ workspaceId: 'ws_cindermarch', teamId: 'story' }, db);
+      const byTeamSlug = await getTasks({ workspaceId: 'ws_cindermarch', teamId: 'story' }, db);
       expect(byTeamSlug.map((t) => t.id)).toEqual(['ECL-ENG-001', 'T6-B4-BLOCKED']);
 
-      const byCategory = getTasks({ workspaceId: 'ws_cindermarch', category: 'Audio' }, db);
+      const byCategory = await getTasks({ workspaceId: 'ws_cindermarch', category: 'Audio' }, db);
       expect(byCategory.map((t) => t.id)).toEqual(['T6-B4-BACKLOG']);
 
-      const byMyTasks = getTasks({ workspaceId: 'ws_cindermarch', myTasksUserId: 'usr_designer' }, db);
+      const byMyTasks = await getTasks({ workspaceId: 'ws_cindermarch', myTasksUserId: 'usr_designer' }, db);
       expect(byMyTasks.map((t) => t.id)).toEqual(['T6-B4-BLOCKED']);
 
-      const otherWs = getTasks({ workspaceId: 'ws_other' }, db);
+      const otherWs = await getTasks({ workspaceId: 'ws_other' }, db);
       expect(otherWs.map((t) => t.id)).toEqual(['T6-OTHER-WS']);
     });
 
-    it('supports search and tag filter', () => {
-      const searched = getTasks({ workspaceId: 'ws_cindermarch', search: 'FMOD' }, db);
+    it('supports search and tag filter', async () => {
+      const searched = await getTasks({ workspaceId: 'ws_cindermarch', search: 'FMOD' }, db);
       expect(searched.map((t) => t.id)).toEqual(['T6-B4-BACKLOG']);
 
-      const withTag = getTasks({ workspaceId: 'ws_cindermarch', tag: 'audio' } as any, db);
+      const withTag = await getTasks({ workspaceId: 'ws_cindermarch', tag: 'audio' } as any, db);
       expect(withTag.map((t) => t.id)).toEqual(['T6-B4-BACKLOG']);
     });
 
-    it('honors extended_deadline for overdueOnly', () => {
-      const overdue = getTasks({ workspaceId: 'ws_cindermarch', overdueOnly: true }, db);
+    it('honors extended_deadline for overdueOnly', async () => {
+      const overdue = await getTasks({ workspaceId: 'ws_cindermarch', overdueOnly: true }, db);
       // T6-B4-BACKLOG has past deadline but future extended_deadline -> excluded
       // T6-B4-OVERDUE-EXT has future deadline but past extended_deadline -> included
       expect(overdue.map((t) => t.id)).toEqual(['T6-B4-OVERDUE-EXT']);
     });
 
-    it('sorts by priority, deadline, updated_at, and created_at', () => {
-      const prioAsc = getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'priority', sortOrder: 'ASC' }, db);
+    it('sorts by priority, deadline, updated_at, and created_at', async () => {
+      const prioAsc = await getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'priority', sortOrder: 'ASC' }, db);
       expect(prioAsc.slice(0, 2).map((t) => t.priority)).toEqual(['P0', 'P0']);
 
-      const updatedDesc = getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'updated_at', sortOrder: 'DESC' }, db);
+      const updatedDesc = await getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'updated_at', sortOrder: 'DESC' }, db);
       expect(updatedDesc.slice(0, 5).map((t) => t.id)).toEqual([
         'T6-DEL-OK',
         'ECL-ENG-001',
@@ -147,11 +175,30 @@ describe('Batch 4 taskService golden characterization', () => {
         'T6-B4-BACKLOG',
       ]);
 
-      const createdAsc = getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'created_at', sortOrder: 'ASC' }, db);
+      const createdAsc = await getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'created_at', sortOrder: 'ASC' }, db);
       expect(createdAsc.length).toBe(19);
 
-      const deadlineDesc = getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'deadline', sortOrder: 'DESC' }, db);
+      const deadlineDesc = await getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'deadline', sortOrder: 'DESC' }, db);
       expect(deadlineDesc[0].id).toBe('T6-DEL-OK');
+    });
+
+    it('sorts by effective deadline with nulls last in both directions and breaks ties by id', async () => {
+      db.prepare('DELETE FROM tasks').run();
+      db.prepare(`
+        INSERT INTO tasks (id, title, description, project_id, workspace_id, priority, status, deadline, extended_deadline, creator_id, created_at, updated_at)
+        VALUES
+          ('T6-TIE-B', 'Tie B', 'Desc', 'terminal-6', 'ws_cindermarch', 'P1', 'Backlog', '2026-12-05T12:00:00.000Z', NULL, 'usr_mgr', ?, ?),
+          ('T6-TIE-A', 'Tie A', 'Desc', 'terminal-6', 'ws_cindermarch', 'P1', 'Backlog', '2026-12-05T12:00:00.000Z', NULL, 'usr_mgr', ?, ?),
+          ('T6-EXT', 'Extended', 'Desc', 'terminal-6', 'ws_cindermarch', 'P1', 'Backlog', '2026-12-01T12:00:00.000Z', '2026-12-09T12:00:00.000Z', 'usr_mgr', ?, ?),
+          ('T6-NULL-B', 'Null B', 'Desc', 'terminal-6', 'ws_cindermarch', 'P1', 'Backlog', NULL, NULL, 'usr_mgr', ?, ?),
+          ('T6-NULL-A', 'Null A', 'Desc', 'terminal-6', 'ws_cindermarch', 'P1', 'Backlog', NULL, NULL, 'usr_mgr', ?, ?)
+      `).run(FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO, FIXED_NOW_ISO);
+
+      const asc = await getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'deadline', sortOrder: 'ASC' }, db);
+      expect(asc.map((t) => t.id)).toEqual(['T6-TIE-A', 'T6-TIE-B', 'T6-EXT', 'T6-NULL-A', 'T6-NULL-B']);
+
+      const desc = await getTasks({ workspaceId: 'ws_cindermarch', sortBy: 'deadline', sortOrder: 'DESC' }, db);
+      expect(desc.map((t) => t.id)).toEqual(['T6-EXT', 'T6-TIE-A', 'T6-TIE-B', 'T6-NULL-A', 'T6-NULL-B']);
     });
   });
 

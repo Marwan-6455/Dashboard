@@ -1,5 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
+import type { Db } from '../db/db.js';
 import { Priority, Task, TaskStatus } from '../types/index.js';
 import { evaluateCompletionGates } from './gateService.js';
 import { recordActivity, buildActivityStatement } from './activityService.js';
@@ -10,43 +12,40 @@ import { TaskAuthService, assertActiveMember } from './taskAuthService.js';
 import { normalizeDeadlineInput } from '../utils/deadlineInput.js';
 import { getDeadlineWindows } from '../utils/deadlineWindows.js';
 
-export function generateTaskId(
+export async function generateTaskId(
   projectIdOrDb?: string | any,
   maybeDb?: any
-): string {
+): Promise<string> {
   let projectId = 'terminal-6';
-  let db: any;
+  let dbInput: Db | DatabaseSync;
 
   if (typeof projectIdOrDb === 'string') {
     projectId = projectIdOrDb;
-    db = maybeDb || getDb();
+    dbInput = maybeDb || getDb();
   } else if (projectIdOrDb && typeof projectIdOrDb === 'object') {
-    db = projectIdOrDb;
+    dbInput = projectIdOrDb;
   } else {
-    db = maybeDb || getDb();
+    dbInput = maybeDb || getDb();
   }
 
+  const db = asDb(dbInput);
   const prefix = projectId === 'eclipsed' ? 'ECL-ENG' : 'T6-ENG';
-  const stmt = db.prepare(`
-    SELECT id FROM tasks WHERE id LIKE ? ORDER BY id DESC LIMIT 1
-  `);
-  const lastTask = stmt.get(`${prefix}-%`) as { id: string } | undefined;
+  const rows = await db.all<{ id: string }>('SELECT id FROM tasks WHERE id LIKE ?', [`${prefix}-%`]);
 
-  if (!lastTask) {
-    return `${prefix}-001`;
+  let maxNumber = 0;
+  for (const row of rows) {
+    const suffix = row.id.slice(prefix.length + 1);
+    if (/^\d+$/.test(suffix)) {
+      maxNumber = Math.max(maxNumber, parseInt(suffix, 10));
+    }
   }
 
-  const match = lastTask.id.match(new RegExp(`${prefix}-(\\d+)`));
-  if (!match) {
-    return `${prefix}-${String(Date.now()).slice(-4)}`;
-  }
-
-  const nextNumber = parseInt(match[1], 10) + 1;
-  return `${prefix}-${String(nextNumber).padStart(3, '0')}`;
+  // Uniqueness under concurrency is enforced by the insert guard added in 12c.
+  return `${prefix}-${String(maxNumber + 1).padStart(3, '0')}`;
 }
 
 
-export function getTasks(
+export async function getTasks(
   filters: {
     status?: string;
     ownerId?: string;
@@ -63,8 +62,9 @@ export function getTasks(
     sortBy?: 'priority' | 'deadline' | 'updated_at' | 'created_at';
     sortOrder?: 'ASC' | 'DESC';
   } = {},
-  db = getDb()
-): any[] {
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any[]> {
+  const db = asDb(dbInput);
   const conditions: string[] = [];
   const params: any[] = [];
 
@@ -137,7 +137,12 @@ export function getTasks(
     ? requestedSortOrder.toUpperCase()
     : 'DESC';
 
-  const stmt = db.prepare(`
+  const orderBy =
+    sortBy === 'deadline'
+      ? `CASE WHEN COALESCE(t.extended_deadline, t.deadline) IS NULL THEN 1 ELSE 0 END ASC, COALESCE(t.extended_deadline, t.deadline) ${sortOrder}, t.id ASC`
+      : `t.${sortBy} ${sortOrder}, t.id ASC`;
+
+  return await db.all(`
     SELECT 
       t.*,
       tm.name as team_name,
@@ -160,14 +165,25 @@ export function getTasks(
     LEFT JOIN users u_rev ON t.reviewer_id = u_rev.id
     LEFT JOIN users u_creator ON t.creator_id = u_creator.id
     ${whereClause}
-    ORDER BY t.${sortBy} ${sortOrder}
-  `);
-
-  return stmt.all(...params);
+    ORDER BY ${orderBy}
+  `, params);
 }
 
-export async function getTaskById(taskId: string, db = getDb()): Promise<any> {
-  const stmt = db.prepare(`
+export async function getTaskRow(
+  taskId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<Record<string, any> | null> {
+  const db = asDb(dbInput);
+  const row = await db.get<Record<string, any>>('SELECT * FROM tasks WHERE id = ?', [taskId]);
+  return row ?? null;
+}
+
+export async function getTaskById(
+  taskId: string,
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<any> {
+  const db = asDb(dbInput);
+  const task = await db.get<any>(`
     SELECT 
       t.*,
       tm.name as team_name,
@@ -183,94 +199,81 @@ export async function getTaskById(taskId: string, db = getDb()): Promise<any> {
     LEFT JOIN users u_rev ON t.reviewer_id = u_rev.id
     LEFT JOIN users u_creator ON t.creator_id = u_creator.id
     WHERE t.id = ?
-  `);
-
-  const task = stmt.get(taskId) as any;
+  `, [taskId]);
   if (!task) return null;
 
-  // Criteria
-  const critStmt = db.prepare(`
-    SELECT tac.*, u.display_name as satisfied_by_name
-    FROM task_acceptance_criteria tac
-    LEFT JOIN users u ON tac.satisfied_by = u.id
-    WHERE tac.task_id = ?
-    ORDER BY tac.created_at ASC
-  `);
-  task.acceptance_criteria = critStmt.all(taskId);
+  const [criteria, changesets, reviews, evidence, testReports, comments, dependencies, blocks] =
+    await Promise.all([
+      db.all(`
+        SELECT tac.*, u.display_name as satisfied_by_name
+        FROM task_acceptance_criteria tac
+        LEFT JOIN users u ON tac.satisfied_by = u.id
+        WHERE tac.task_id = ?
+        ORDER BY tac.created_at ASC
+      `, [taskId]),
+      db.all(`
+        SELECT c.*, tc.created_at as linked_at, u.display_name as linked_by_name
+        FROM uvcs_changesets c
+        JOIN task_changesets tc ON c.id = tc.changeset_id
+        JOIN users u ON tc.linked_by = u.id
+        WHERE tc.task_id = ?
+        ORDER BY tc.created_at DESC
+      `, [taskId]),
+      db.all(`
+        SELECT r.*, u_dev.display_name as developer_name, u_rev.display_name as reviewer_name
+        FROM reviews r
+        JOIN users u_dev ON r.developer_id = u_dev.id
+        JOIN users u_rev ON r.reviewer_id = u_rev.id
+        WHERE r.task_id = ?
+        ORDER BY r.created_at DESC
+      `, [taskId]),
+      db.all(`
+        SELECT e.*, u.display_name as uploader_name
+        FROM evidence e
+        JOIN users u ON e.uploader_id = u.id
+        WHERE e.task_id = ?
+        ORDER BY e.created_at DESC
+      `, [taskId]),
+      db.all(`
+        SELECT r.*, u.display_name as creator_name
+        FROM test_reports r
+        LEFT JOIN users u ON r.created_by = u.id
+        WHERE r.task_id = ?
+           OR r.revision IN (SELECT changeset_id FROM uvcs_changesets WHERE id IN (SELECT changeset_id FROM task_changesets WHERE task_id = ?))
+        ORDER BY r.created_at DESC
+      `, [taskId, taskId]),
+      db.all(`
+        SELECT c.*, u.display_name as user_name, u.username as user_username
+        FROM task_comments c
+        JOIN users u ON c.user_id = u.id
+        WHERE c.task_id = ?
+        ORDER BY c.created_at ASC
+      `, [taskId]),
+      db.all(`
+        SELECT td.*, t.title as depends_on_title, t.status as depends_on_status
+        FROM task_dependencies td
+        JOIN tasks t ON td.depends_on_task_id = t.id
+        WHERE td.task_id = ?
+      `, [taskId]),
+      db.all(`
+        SELECT td.*, t.id as blocked_task_id, t.title as blocked_task_title, t.status as blocked_task_status
+        FROM task_dependencies td
+        JOIN tasks t ON td.task_id = t.id
+        WHERE td.depends_on_task_id = ?
+      `, [taskId])
+    ]);
 
-  // Changesets
-  const csStmt = db.prepare(`
-    SELECT c.*, tc.created_at as linked_at, u.display_name as linked_by_name
-    FROM uvcs_changesets c
-    JOIN task_changesets tc ON c.id = tc.changeset_id
-    JOIN users u ON tc.linked_by = u.id
-    WHERE tc.task_id = ?
-    ORDER BY tc.created_at DESC
-  `);
-  task.changesets = csStmt.all(taskId);
-
-  // Reviews
-  const revStmt = db.prepare(`
-    SELECT r.*, u_dev.display_name as developer_name, u_rev.display_name as reviewer_name
-    FROM reviews r
-    JOIN users u_dev ON r.developer_id = u_dev.id
-    JOIN users u_rev ON r.reviewer_id = u_rev.id
-    WHERE r.task_id = ?
-    ORDER BY r.created_at DESC
-  `);
-  task.reviews = revStmt.all(taskId).map((r: any) => ({
+  task.acceptance_criteria = criteria;
+  task.changesets = changesets;
+  task.reviews = reviews.map((r: any) => ({
     ...r,
     checklist: JSON.parse(r.checklist_json || '[]')
   }));
-
-  // Evidence
-  const evStmt = db.prepare(`
-    SELECT e.*, u.display_name as uploader_name
-    FROM evidence e
-    JOIN users u ON e.uploader_id = u.id
-    WHERE e.task_id = ?
-    ORDER BY e.created_at DESC
-  `);
-  task.evidence = evStmt.all(taskId);
-
-  // Test Reports
-  const rptStmt = db.prepare(`
-    SELECT r.*, u.display_name as creator_name
-    FROM test_reports r
-    LEFT JOIN users u ON r.created_by = u.id
-    WHERE r.task_id = ?
-       OR r.revision IN (SELECT changeset_id FROM uvcs_changesets WHERE id IN (SELECT changeset_id FROM task_changesets WHERE task_id = ?))
-    ORDER BY r.created_at DESC
-  `);
-  task.test_reports = rptStmt.all(taskId, taskId);
-
-  // Comments
-  const commStmt = db.prepare(`
-    SELECT c.*, u.display_name as user_name, u.username as user_username
-    FROM task_comments c
-    JOIN users u ON c.user_id = u.id
-    WHERE c.task_id = ?
-    ORDER BY c.created_at ASC
-  `);
-  task.comments = commStmt.all(taskId);
-
-  // Dependencies
-  const depStmt = db.prepare(`
-    SELECT td.*, t.title as depends_on_title, t.status as depends_on_status
-    FROM task_dependencies td
-    JOIN tasks t ON td.depends_on_task_id = t.id
-    WHERE td.task_id = ?
-  `);
-  task.dependencies = depStmt.all(taskId);
-
-  // Tasks depending on this task
-  const depByStmt = db.prepare(`
-    SELECT td.*, t.id as blocked_task_id, t.title as blocked_task_title, t.status as blocked_task_status
-    FROM task_dependencies td
-    JOIN tasks t ON td.task_id = t.id
-    WHERE td.depends_on_task_id = ?
-  `);
-  task.blocks = depByStmt.all(taskId);
+  task.evidence = evidence;
+  task.test_reports = testReports;
+  task.comments = comments;
+  task.dependencies = dependencies;
+  task.blocks = blocks;
 
   // Evaluate gates
   task.completion_gate_status = await evaluateCompletionGates(taskId, db);
@@ -447,7 +450,7 @@ export async function updateTask(
   actorId: string,
   db = getDb()
 ): Promise<any> {
-  const existing = await getTaskById(taskId, db);
+  const existing = await getTaskRow(taskId, db);
   if (!existing) {
     const err: any = new Error(`Task ${taskId} not found.`);
     err.statusCode = 404;
@@ -634,13 +637,13 @@ export async function updateTaskStatus(
   actorId: string,
   db = getDb()
 ): Promise<any> {
-  const existing = await getTaskById(taskId, db);
+  const existing = await getTaskRow(taskId, db);
   if (!existing) {
     throw new Error(`Task ${taskId} not found.`);
   }
 
   if (existing.status === newStatus) {
-    return existing;
+    return await getTaskById(taskId, db);
   }
 
   // Developer assignment verification: developers can only change status of tasks assigned to them (or tasks they review)
@@ -718,7 +721,7 @@ export async function updateTaskStatus(
 
 export async function addAcceptanceCriterion(taskId: string, title: string, actorId?: string, db = getDb()): Promise<any> {
   if (actorId) {
-    const existing = await getTaskById(taskId, db);
+    const existing = await getTaskRow(taskId, db);
     if (existing) {
       const perms = await TaskAuthService.getPermissions(actorId, existing.workspace_id || 'ws_cindermarch', db);
       assertActiveMember(perms);
@@ -754,7 +757,7 @@ export async function toggleAcceptanceCriterion(
     throw err;
   }
 
-  const task = await getTaskById(existingCrit.task_id, db);
+  const task = await getTaskRow(existingCrit.task_id, db);
   if (!task) {
     const err: any = new Error('Task not found.');
     err.statusCode = 404;
@@ -843,7 +846,7 @@ export async function addComment(taskId: string, userId: string, content: string
  * Delete a task (Authorized administrators and permitted team managers only)
  */
 export async function deleteTask(taskId: string, actorId: string, db = getDb()): Promise<{ success: boolean }> {
-  const existing = await getTaskById(taskId, db);
+  const existing = await getTaskRow(taskId, db);
   if (!existing) {
     const err: any = new Error(`Task ${taskId} not found.`);
     err.statusCode = 404;
@@ -880,7 +883,7 @@ export async function requestDeadlineExtension(
   reason: string,
   db = getDb()
 ): Promise<{ success: boolean; message: string }> {
-  const existing = await getTaskById(taskId, db);
+  const existing = await getTaskRow(taskId, db);
   if (!existing) {
     const err: any = new Error(`Task ${taskId} not found.`);
     err.statusCode = 404;

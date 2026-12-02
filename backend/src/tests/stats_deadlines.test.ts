@@ -97,7 +97,7 @@ describe('Dashboard deadline windows', () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     try {
-      const overdueTasks = getTasks({ workspaceId: 'ws_cindermarch', overdueOnly: true }, db as any);
+      const overdueTasks = await getTasks({ workspaceId: 'ws_cindermarch', overdueOnly: true }, db as any);
       expect(overdueTasks.map((t) => t.id)).toEqual(['T6-ENG-008']);
     } finally {
       vi.useRealTimers();
