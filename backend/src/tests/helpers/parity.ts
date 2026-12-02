@@ -331,3 +331,116 @@ export function snapshotBatch2Tables(db: DatabaseSync): Record<string, Array<Rec
   }
   return out;
 }
+
+export const BATCH4_SNAPSHOT_TABLES = [
+  'tasks',
+  'task_acceptance_criteria',
+  'task_comments',
+  'task_dependencies',
+  'task_changesets',
+  'scheduled_reminders',
+  'activity_events',
+  'notifications',
+  'task_requests'
+] as const;
+
+export function buildBatch4ParityFixture(): DatabaseSync {
+  const db = buildBatch2ParityFixture();
+  const t0 = '2026-11-01T10:00:00.000Z';
+  const t1 = '2026-11-10T10:00:00.000Z';
+
+  // Manager without a team
+  db.prepare(`
+    INSERT INTO users (id, username, display_name, email, password_hash, roles, workspace_id, created_at, updated_at)
+    VALUES ('usr_mgr_noteam', 'mgr_noteam', 'Manager NoTeam', 'mgr_noteam@example.test', '', '["team_manager"]', 'ws_cindermarch', ?, ?)
+  `).run(t0, t0);
+
+  db.prepare(`
+    INSERT INTO workspace_members (id, workspace_id, user_id, role, status, is_suspended, joined_at)
+    VALUES ('wm_mgr_noteam', 'ws_cindermarch', 'usr_mgr_noteam', 'team_manager', 'active', 0, ?)
+  `).run(t0);
+
+  // Additional tasks across statuses, teams, projects, deadlines, extended_deadlines, tags, reassignment
+  db.prepare(`
+    INSERT INTO tasks (
+      id, title, description, project_id, workspace_id, team_id, category,
+      tags_json, owner_id, reviewer_id, priority, status,
+      deadline, extended_deadline, reassignment_required, reassignment_reason,
+      creator_id, created_at, updated_at
+    ) VALUES
+      ('T6-B4-BACKLOG', 'Audio Bus Setup', 'Configure FMOD spatial bus', 'terminal-6', 'ws_cindermarch', 'team_engine', 'Audio',
+        '["audio","perf"]', 'usr_dev', 'usr_rev', 'P2', 'Backlog',
+        '2026-11-20T18:00:00.000Z', '2026-12-10T18:00:00.000Z', 1, 'Owner overloaded',
+        'usr_mgr', ?, ?),
+      ('T6-B4-OVERDUE-EXT', 'Extended Past Due', 'Extended deadline is in the past', 'terminal-6', 'ws_cindermarch', 'team_engine', 'Engine',
+        '["perf"]', 'usr_dev', 'usr_rev', 'P0', 'Changes Requested',
+        '2026-12-15T18:00:00.000Z', '2026-11-25T18:00:00.000Z', 0, NULL,
+        'usr_mgr', ?, ?),
+      ('T6-B4-BLOCKED', 'Blocked Story Task', 'Waiting on lore', 'eclipsed', 'ws_cindermarch', 'team_story', 'Narrative',
+        '["ui"]', 'usr_designer', 'usr_rev', 'P1', 'Blocked',
+        NULL, NULL, 0, NULL,
+        'usr_admin', ?, ?),
+      ('ECL-ENG-001', 'Eclipsed Combat', 'Implement combat loop', 'eclipsed', 'ws_cindermarch', 'team_story', 'Gameplay',
+        NULL, 'usr_dev', 'usr_rev', 'P1', 'In Progress',
+        '2026-12-02T18:00:00.000Z', NULL, 0, NULL,
+        'usr_admin', ?, ?),
+      ('T6-DEL-OK', 'Deletable Task', 'Has only comments, criteria, deps, changesets', 'terminal-6', 'ws_cindermarch', 'team_engine', 'Gameplay',
+        NULL, 'usr_dev', 'usr_rev', 'P2', 'Backlog',
+        '2026-12-20T18:00:00.000Z', NULL, 0, NULL,
+        'usr_mgr', ?, ?)
+  `).run(
+    t0, '2026-11-15T10:00:00.000Z',
+    t0, '2026-11-16T10:00:00.000Z',
+    t0, '2026-11-17T10:00:00.000Z',
+    t0, '2026-11-18T10:00:00.000Z',
+    t0, '2026-11-19T10:00:00.000Z'
+  );
+
+  // Comments
+  db.prepare(`
+    INSERT INTO task_comments (id, task_id, user_id, content, created_at)
+    VALUES
+      ('comm_seed_1', 'T6-PASS', 'usr_dev', 'Initial comment on T6-PASS', ?),
+      ('comm_del_1', 'T6-DEL-OK', 'usr_dev', 'Comment on deletable task', ?)
+  `).run(t1, t1);
+
+  // Criteria, changeset link, dependency, and pending reminder for T6-DEL-OK
+  db.prepare(`
+    INSERT INTO task_acceptance_criteria (id, task_id, title, is_satisfied, created_at)
+    VALUES ('tac_del_1', 'T6-DEL-OK', 'Deletable criterion', 0, ?)
+  `).run(t0);
+
+  db.prepare(`
+    INSERT INTO task_changesets (id, task_id, changeset_id, linked_by, created_at)
+    VALUES ('tc_del_1', 'T6-DEL-OK', 'cs_pass', 'usr_dev', ?)
+  `).run(t1);
+
+  db.prepare(`
+    INSERT INTO task_dependencies (id, task_id, depends_on_task_id, created_at)
+    VALUES ('dep_del_1', 'T6-DEL-OK', 'T6-DEP-DONE', ?)
+  `).run(t0);
+
+  db.prepare(`
+    INSERT INTO scheduled_reminders (id, workspace_id, task_id, reminder_type, scheduled_for, status, attempts, last_error, created_at, sent_at)
+    VALUES ('rem_del_1', 'ws_cindermarch', 'T6-DEL-OK', 'deadline_24h', '2026-12-19T18:00:00.000Z', 'pending', 0, NULL, ?, NULL)
+  `).run(t0);
+
+  // Task requests (two in ws_cindermarch, one in ws_other)
+  db.prepare(`
+    INSERT INTO task_requests (id, workspace_id, project_id, team_id, requester_id, title, description, reason, priority, status, created_at)
+    VALUES
+      ('treq_seed_1', 'ws_cindermarch', 'terminal-6', 'team_engine', 'usr_dev', 'Shader Profiling', 'Profile main pass', 'Frame drops', 'P1', 'pending', ?),
+      ('treq_seed_2', 'ws_cindermarch', 'eclipsed', 'team_story', 'usr_designer', 'Dialog Tree', 'Act 2 dialog', NULL, 'P2', 'pending', ?),
+      ('treq_other_ws', 'ws_other', 'other-proj', NULL, 'usr_owner', 'Other Request', 'External', NULL, 'P2', 'pending', ?)
+  `).run(t0, t1, t1);
+
+  return db;
+}
+
+export function snapshotBatch4Tables(db: DatabaseSync): Record<string, Array<Record<string, unknown>>> {
+  const out: Record<string, Array<Record<string, unknown>>> = {};
+  for (const table of BATCH4_SNAPSHOT_TABLES) {
+    out[table] = snapshotTable(db, table);
+  }
+  return out;
+}
