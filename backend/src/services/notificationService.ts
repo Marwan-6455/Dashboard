@@ -34,6 +34,26 @@ export function buildNotificationStatement(params: NotificationParams): DbBatchS
   };
 }
 
+export function buildGuardedNotificationStatement(
+  params: NotificationParams,
+  existsClause: string,
+  existsParams: unknown[] = []
+): DbBatchStatement {
+  const built = buildNotificationStatement(params);
+  const p = built.params as unknown[];
+  const sourceReminderId = p[7] ?? null;
+  const verb = sourceReminderId ? 'INSERT OR IGNORE' : 'INSERT';
+
+  return {
+    sql: `
+    ${verb} INTO notifications (id, user_id, type, title, message, related_task_id, is_read, created_at, source_reminder_id)
+    SELECT ?, ?, ?, ?, ?, ?, 0, ?, ?
+    WHERE ${existsClause}
+  `,
+    params: [p[0], p[1], p[2], p[3], p[4], p[5], p[6], sourceReminderId, ...existsParams]
+  };
+}
+
 export async function createNotification(
   userIdOrOptions: string | {
     userId: string;

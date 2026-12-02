@@ -346,7 +346,20 @@ describe('Batch 4 taskService golden characterization', () => {
       ).rejects.toMatchObject({ statusCode: 403 });
     });
 
-    it.todo('a team manager creating a task with no teamId should be denied or scoped to a managed team');
+    it('denies a team manager creating a task with no teamId (403)', async () => {
+      await expect(
+        createTask(
+          {
+            title: 'Teamless Manager Task',
+            description: 'Team managers must pick a managed team.',
+            projectId: 'terminal-6',
+            workspaceId: 'ws_cindermarch',
+          },
+          'usr_mgr',
+          db
+        )
+      ).rejects.toMatchObject({ statusCode: 403 });
+    });
   });
 
   describe('updateTask', () => {
@@ -400,8 +413,37 @@ describe('Batch 4 taskService golden characterization', () => {
       expect(devAllowed.actual_effort).toBe('3h');
     });
 
-    it.todo('a manager sending isDeadlineExempt through updateTask should be rejected (admin/owner only)');
-    it.todo('two simultaneous updateTask calls should not lose updates or produce stale activity diffs');
+    it('rejects a team manager changing a deadline exemption (403) and writes nothing', async () => {
+      await expect(
+        updateTask(
+          'T6-B4-BACKLOG',
+          { isDeadlineExempt: true, deadlineExemptionReason: 'Manager cannot exempt' },
+          'usr_mgr',
+          db
+        )
+      ).rejects.toMatchObject({ statusCode: 403 });
+
+      const row = await getTaskRow('T6-B4-BACKLOG', db);
+      expect(row?.is_deadline_exempt).toBe(0);
+      expect(row?.deadline_exemption_reason).toBeNull();
+    });
+
+    it('rejects a concurrent update with a stale expectedUpdatedAt and keeps a single write', async () => {
+      const before = await getTaskRow('T6-B4-BACKLOG', db);
+      const first = await updateTask('T6-B4-BACKLOG', { priority: 'P0' }, 'usr_mgr', db, before!.updated_at);
+      expect(first.priority).toBe('P0');
+
+      await expect(
+        updateTask('T6-B4-BACKLOG', { priority: 'P2' }, 'usr_mgr', db, before!.updated_at)
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      const row = await getTaskRow('T6-B4-BACKLOG', db);
+      expect(row?.priority).toBe('P0');
+      const priorityActs = snapshotTable(db, 'activity_events').filter(
+        (a) => a.related_task_id === 'T6-B4-BACKLOG' && a.action === 'priority_changed'
+      );
+      expect(priorityActs).toHaveLength(1);
+    });
   });
 
   describe('updateTaskStatus', () => {
@@ -446,7 +488,11 @@ describe('Batch 4 taskService golden characterization', () => {
       expect(reopenAct).toBeDefined();
     });
 
-    it.todo('a team manager changing the status of another team task should be denied with 403');
+    it('denies a team manager changing the status of another team task (403)', async () => {
+      await expect(
+        updateTaskStatus('T6-B4-BLOCKED', 'In Progress', 'usr_mgr', db)
+      ).rejects.toMatchObject({ statusCode: 403 });
+    });
   });
 
   describe('addAcceptanceCriterion', () => {

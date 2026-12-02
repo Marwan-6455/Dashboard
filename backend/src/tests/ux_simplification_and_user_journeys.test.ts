@@ -378,6 +378,7 @@ describe('Real User Journeys — UX Simplification & Complete Verification', () 
         title: 'Train Emergency Brake System Physics',
         description: 'Implement brake line pneumatic pressure decay when emergency valve triggers.',
         projectId: 'terminal-6',
+        teamId: 'team_engine',
         ownerId: devId,
         reviewerId: revId,
         status: 'In Progress'

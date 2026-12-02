@@ -163,7 +163,8 @@ const updateTaskSchema = z.object({
   isTestExempt: z.boolean().optional(),
   testExemptionReason: z.string().nullable().optional(),
   isDeadlineExempt: z.boolean().optional(),
-  deadlineExemptionReason: z.string().nullable().optional()
+  deadlineExemptionReason: z.string().nullable().optional(),
+  expectedUpdatedAt: z.string().optional()
 });
 
 taskRouter.post('/', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -194,7 +195,13 @@ taskRouter.patch('/:id', asyncHandler(async (req: AuthenticatedRequest, res: Res
   }
 
   try {
-    const updated = await updateTask(req.params.id, parseResult.data, req.user!.id);
+    const updated = await updateTask(
+      req.params.id,
+      parseResult.data,
+      req.user!.id,
+      undefined,
+      parseResult.data.expectedUpdatedAt
+    );
     res.json({ task: updated });
   } catch (err: any) {
     res.status(err.statusCode || 400).json({ error: err.message });
@@ -251,7 +258,8 @@ const updateTaskStatusSchema = z.object({
     'Ready to Integrate',
     'Verified Complete',
     'Blocked'
-  ])
+  ]),
+  expectedUpdatedAt: z.string().optional()
 });
 
 taskRouter.patch('/:id/status', asyncHandler(async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -262,7 +270,13 @@ taskRouter.patch('/:id/status', asyncHandler(async (req: AuthenticatedRequest, r
   }
 
   try {
-    const updated = await updateTaskStatus(req.params.id, parseResult.data.status, req.user!.id);
+    const updated = await updateTaskStatus(
+      req.params.id,
+      parseResult.data.status,
+      req.user!.id,
+      undefined,
+      parseResult.data.expectedUpdatedAt
+    );
     res.json({ task: updated });
   } catch (err: any) {
     if (err.statusCode === 422) {

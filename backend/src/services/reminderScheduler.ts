@@ -69,41 +69,47 @@ export function parseDeadline(deadlineStr: string, timezone = DEFAULT_STUDIO_TIM
   return parsed;
 }
 
+export interface ReminderGuard {
+  taskId: string;
+  updatedAt: string;
+}
+
+function guardedExistsClause(guard?: ReminderGuard): { sql: string; params: unknown[] } {
+  if (!guard) return { sql: '', params: [] };
+  return {
+    sql: ' AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND updated_at = ?)',
+    params: [guard.taskId, guard.updatedAt]
+  };
+}
+
 /**
- * Schedule persistent reminders for a task's deadline
+ * Build the statements that cancel and reschedule a task's deadline reminders.
+ * Throws if the deadline cannot be parsed.
  */
-export async function scheduleTaskReminders(
+export function buildTaskReminderStatements(
   taskId: string,
   deadlineStr: string | null,
   workspaceId: string | null = 'ws_cindermarch',
-  dbInput: Db | DatabaseSync = getDb()
-): Promise<ScheduledReminder[]> {
-  const db = asDb(dbInput);
+  now = new Date(),
+  guard?: ReminderGuard
+): { statements: DbBatchStatement[]; scheduled: ScheduledReminder[] } {
+  const exists = guardedExistsClause(guard);
+
   // 1. Cancel existing pending deadline reminders for this task to avoid duplicates/obsolete jobs
   const cancelStatement: DbBatchStatement = {
     sql: `
       UPDATE scheduled_reminders
       SET status = 'cancelled'
-      WHERE task_id = ? AND status = 'pending' AND reminder_type IN (?, ?, ?, ?)
+      WHERE task_id = ? AND status = 'pending' AND reminder_type IN (?, ?, ?, ?)${exists.sql}
     `,
-    params: [taskId, ...DEADLINE_REMINDER_TYPES]
+    params: [taskId, ...DEADLINE_REMINDER_TYPES, ...exists.params]
   };
 
   if (!deadlineStr) {
-    await db.batch([cancelStatement]);
-    return [];
+    return { statements: [cancelStatement], scheduled: [] };
   }
 
-  let deadlineDate: Date;
-  try {
-    deadlineDate = parseDeadline(deadlineStr);
-  } catch (err) {
-    console.error(`Failed to parse deadline ${deadlineStr} for task ${taskId}:`, err);
-    await db.batch([cancelStatement]);
-    return [];
-  }
-
-  const now = new Date();
+  const deadlineDate = parseDeadline(deadlineStr);
   const deadlineMs = deadlineDate.getTime();
   const createdNow = now.toISOString();
 
@@ -121,30 +127,39 @@ export async function scheduleTaskReminders(
 
   const scheduled: ScheduledReminder[] = [];
   const statements: DbBatchStatement[] = [cancelStatement];
-  const insertSql = `
-    INSERT INTO scheduled_reminders (
-      id, workspace_id, task_id, reminder_type, scheduled_for,
-      status, attempts, last_error, created_at, sent_at
-    ) VALUES (?, ?, ?, ?, ?, 'pending', 0, null, ?, null)
-  `;
+  const insertSql = guard
+    ? `
+      INSERT INTO scheduled_reminders (
+        id, workspace_id, task_id, reminder_type, scheduled_for,
+        status, attempts, last_error, created_at, sent_at
+      ) SELECT ?, ?, ?, ?, ?, 'pending', 0, null, ?, null
+        WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND updated_at = ?)
+    `
+    : `
+      INSERT INTO scheduled_reminders (
+        id, workspace_id, task_id, reminder_type, scheduled_for,
+        status, attempts, last_error, created_at, sent_at
+      ) VALUES (?, ?, ?, ?, ?, 'pending', 0, null, ?, null)
+    `;
 
   for (const config of reminderConfigs) {
     // Only schedule if target time is in the future (or if overdue_daily and task is still incomplete)
     if (config.timeMs > now.getTime()) {
       const scheduledFor = new Date(config.timeMs).toISOString();
       const id = `rem_${taskId}_${config.type}_${Date.now()}_${uuidv4().slice(0, 4)}`;
+      const params: unknown[] = [
+        id,
+        workspaceId,
+        taskId,
+        config.type,
+        scheduledFor,
+        createdNow
+      ];
+      if (guard) {
+        params.push(guard.taskId, guard.updatedAt);
+      }
 
-      statements.push({
-        sql: insertSql,
-        params: [
-          id,
-          workspaceId,
-          taskId,
-          config.type,
-          scheduledFor,
-          createdNow
-        ]
-      });
+      statements.push({ sql: insertSql, params });
 
       scheduled.push({
         id,
@@ -159,9 +174,49 @@ export async function scheduleTaskReminders(
     }
   }
 
-  await db.batch(statements);
+  return { statements, scheduled };
+}
 
-  return scheduled;
+/**
+ * Schedule persistent reminders for a task's deadline
+ */
+export async function scheduleTaskReminders(
+  taskId: string,
+  deadlineStr: string | null,
+  workspaceId: string | null = 'ws_cindermarch',
+  dbInput: Db | DatabaseSync = getDb()
+): Promise<ScheduledReminder[]> {
+  const db = asDb(dbInput);
+
+  let built: { statements: DbBatchStatement[]; scheduled: ScheduledReminder[] };
+  try {
+    built = buildTaskReminderStatements(taskId, deadlineStr, workspaceId);
+  } catch (err) {
+    console.error(`Failed to parse deadline ${deadlineStr} for task ${taskId}:`, err);
+    built = buildTaskReminderStatements(taskId, null, workspaceId);
+  }
+
+  await db.batch(built.statements);
+
+  return built.scheduled;
+}
+
+/**
+ * Build the statement that cancels every pending reminder for a task.
+ */
+export function buildCancelTaskRemindersStatement(
+  taskId: string,
+  guard?: ReminderGuard
+): DbBatchStatement {
+  const exists = guardedExistsClause(guard);
+  return {
+    sql: `
+      UPDATE scheduled_reminders
+      SET status = 'cancelled'
+      WHERE task_id = ? AND status = 'pending'${exists.sql}
+    `,
+    params: [taskId, ...exists.params]
+  };
 }
 
 /**
@@ -172,11 +227,8 @@ export async function cancelTaskReminders(
   dbInput: Db | DatabaseSync = getDb()
 ): Promise<number> {
   const db = asDb(dbInput);
-  const result = await db.run(`
-    UPDATE scheduled_reminders
-    SET status = 'cancelled'
-    WHERE task_id = ? AND status = 'pending'
-  `, [taskId]);
+  const statement = buildCancelTaskRemindersStatement(taskId);
+  const result = await db.run(statement.sql, statement.params);
 
   return Number(result.changes || 0);
 }

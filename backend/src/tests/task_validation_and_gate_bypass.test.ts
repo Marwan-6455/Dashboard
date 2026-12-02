@@ -67,7 +67,7 @@ describe('Task create/update validation and gate bypass prevention', () => {
         category: 'Gameplay',
         priority: 'P1',
         status: 'Backlog',
-        teamId: null,
+        teamId: 'team_engine',
         ownerId: null,
         reviewerId: null,
         deadline: null,
@@ -144,18 +144,18 @@ describe('Task create/update validation and gate bypass prevention', () => {
 
     const noReason = await request(app)
       .patch(`/api/tasks/${taskId}`)
-      .set(devAuthHeaders('mgr@test.local'))
+      .set(devAuthHeaders('owner@test.local'))
       .send({ isChangesetExempt: true, changesetExemptionReason: '   ' });
     expect(noReason.status).toBe(400);
 
     const enabled = await request(app)
       .patch(`/api/tasks/${taskId}`)
-      .set(devAuthHeaders('mgr@test.local'))
+      .set(devAuthHeaders('owner@test.local'))
       .send({ isChangesetExempt: true, changesetExemptionReason: 'Design only task' });
     expect(enabled.status).toBe(200);
     expect(enabled.body.task.is_changeset_exempt).toBe(1);
     expect(enabled.body.task.changeset_exemption_reason).toBe('Design only task');
-    expect(enabled.body.task.changeset_exempt_approved_by).toBe('usr_mgr');
+    expect(enabled.body.task.changeset_exempt_approved_by).toBe('usr_owner');
 
     // Keep existing approver if already true when owner updates reason
     const updatedWhileExempt = await request(app)
@@ -163,11 +163,11 @@ describe('Task create/update validation and gate bypass prevention', () => {
       .set(devAuthHeaders('owner@test.local'))
       .send({ isChangesetExempt: true, changesetExemptionReason: 'Updated reason' });
     expect(updatedWhileExempt.status).toBe(200);
-    expect(updatedWhileExempt.body.task.changeset_exempt_approved_by).toBe('usr_mgr');
+    expect(updatedWhileExempt.body.task.changeset_exempt_approved_by).toBe('usr_owner');
 
     const cleared = await request(app)
       .patch(`/api/tasks/${taskId}`)
-      .set(devAuthHeaders('mgr@test.local'))
+      .set(devAuthHeaders('owner@test.local'))
       .send({ isChangesetExempt: false });
     expect(cleared.status).toBe(200);
     expect(cleared.body.task.is_changeset_exempt).toBe(0);
